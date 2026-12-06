@@ -7,23 +7,39 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
+/// A base-branch baseline: the merge-base commit, and the branch it is named after.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BaseRef {
+    pub commit: String,
+    pub name: String,
+}
+
 /// A message from the tree to the viewer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// Show this file, at a line if given, against the baseline `base` (see `Baseline`).
-    Open { path: PathBuf, line: Option<u32>, base: Option<String> },
-    /// Measure gutter marks against commit `base`, or HEAD when `None`. Sent whenever the
-    /// tree's git state is refreshed, so marks follow commits and `b`.
-    Baseline { base: Option<String> },
+    /// Show this file, at a line if given, as its contents or its diff, against the baseline
+    /// `base` (see `Baseline`).
+    Open { path: PathBuf, line: Option<u32>, diff: bool, base: Option<BaseRef> },
+    /// Measure gutter marks and diffs against `base`, or HEAD when `None`. Sent whenever the
+    /// tree's git state is refreshed, so they follow commits and `b`.
+    Baseline { base: Option<BaseRef> },
+}
+
+fn base_json(base: &Option<BaseRef>) -> serde_json::Value {
+    match base {
+        Some(b) => serde_json::json!({ "commit": b.commit, "name": b.name }),
+        None => serde_json::Value::Null,
+    }
 }
 
 impl Request {
     pub fn to_json(&self) -> String {
         match self {
-            Request::Open { path, line, base } => {
-                serde_json::json!({ "type": "open", "path": path.to_string_lossy(), "line": line, "base": base }).to_string()
-            }
-            Request::Baseline { base } => serde_json::json!({ "type": "baseline", "base": base }).to_string(),
+            Request::Open { path, line, diff, base } => serde_json::json!({
+                "type": "open", "path": path.to_string_lossy(), "line": line, "diff": diff, "base": base_json(base),
+            })
+            .to_string(),
+            Request::Baseline { base } => serde_json::json!({ "type": "baseline", "base": base_json(base) }).to_string(),
         }
     }
 
@@ -34,6 +50,7 @@ impl Request {
             "open" => Some(Request::Open {
                 path: PathBuf::from(v["path"].as_str()?),
                 line: v["line"].as_u64().and_then(|n| u32::try_from(n).ok()),
+                diff: v["diff"].as_bool().unwrap_or(false),
                 base: base_of(&v),
             }),
             "baseline" => Some(Request::Baseline { base: base_of(&v) }),
@@ -42,9 +59,15 @@ impl Request {
     }
 }
 
-/// A baseline commit: a hex hash, so it can never be read as an option or a revision expression.
-fn base_of(v: &serde_json::Value) -> Option<String> {
-    v["base"].as_str().filter(|b| !b.is_empty() && b.len() <= 64 && b.bytes().all(|c| c.is_ascii_hexdigit())).map(str::to_string)
+/// A baseline: its commit must be a hex hash, so it can never be read as an option or a
+/// revision expression. Anything else means HEAD.
+fn base_of(v: &serde_json::Value) -> Option<BaseRef> {
+    let commit = v["base"]["commit"].as_str()?;
+    if commit.is_empty() || commit.len() > 64 || !commit.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let name = v["base"]["name"].as_str().unwrap_or(commit).chars().take(200).collect();
+    Some(BaseRef { commit: commit.to_string(), name })
 }
 
 /// The socket of the viewer in Rex pane `block`, in a directory only this user can enter.

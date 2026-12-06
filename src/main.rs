@@ -70,8 +70,8 @@ fn main() -> ExitCode {
 
 /// What the tree asks of its tab's viewer, in order.
 enum ViewerJob {
-    Open(PathBuf, Option<u32>, bool),
-    Baseline(Option<String>),
+    Open(twig::tree::Open),
+    Baseline(Option<twig::protocol::BaseRef>),
 }
 
 fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Option<String>) -> std::io::Result<()> {
@@ -130,9 +130,9 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
         let mut socket: Option<PathBuf> = None;
         while let Ok(job) = view_rx.recv() {
             match job {
-                ViewerJob::Open(path, line, focus) => {
-                    let req = twig::protocol::Request::Open { path, line, base: base.clone() };
-                    match twig::rex::open_in_viewer(&link, &req, focus) {
+                ViewerJob::Open(open) => {
+                    let req = twig::protocol::Request::Open { path: open.path, line: open.line, diff: open.diff, base: base.clone() };
+                    match twig::rex::open_in_viewer(&link, &req, open.focus) {
                         Ok(s) => socket = Some(s),
                         Err(why) => {
                             if notice_tx.send(Msg::Notice(why)).is_err() {
@@ -193,8 +193,8 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
                             }
                         });
                     }
-                    Effect::Open(path, line, focus) => {
-                        let _ = view_tx.send(ViewerJob::Open(path, line, focus));
+                    Effect::Open(open) => {
+                        let _ = view_tx.send(ViewerJob::Open(open));
                     }
                     Effect::Baseline(base) => {
                         let _ = view_tx.send(ViewerJob::Baseline(base));

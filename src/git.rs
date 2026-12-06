@@ -428,3 +428,41 @@ pub fn parse_hunks(diff: &str) -> Vec<(usize, LineMark)> {
     }
     marks
 }
+
+/// The unified diff of `file` against commit `base` (HEAD when `None`), from its first hunk
+/// on: an untracked file diffs as all added, a deleted one as all removed. `Err` says why
+/// there is no diff to show, such as being outside a repository.
+pub fn file_diff(file: &Path, base: Option<&str>, env: &Env) -> Result<Vec<String>, String> {
+    let dir = file.parent().ok_or("no folder")?;
+    // A deleted file's folder may be gone too; look upwards for the work tree.
+    let dir = dir.ancestors().find(|d| d.is_dir()).ok_or("no folder")?;
+    let top = toplevel(dir, env).ok_or("not in a git repository")?;
+    let rel = file.strip_prefix(&top).map_err(|_| "outside the repository")?.to_string_lossy().into_owned();
+    let spec = format!(":(literal){rel}");
+    let from = base.unwrap_or("HEAD");
+    if from.starts_with('-') {
+        return Err("bad baseline".into());
+    }
+    let status = read(&top, env, &["status", "--porcelain=v1", "--untracked-files=all", "--", &spec]);
+    let mut cmd = git(&top, env);
+    cmd.args(["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U3"]);
+    if status.as_deref().is_some_and(|s| s.starts_with("??")) {
+        // Exits 1 when the files differ, which they always do here.
+        cmd.args(["--no-index", "--", "/dev/null", &rel]);
+    } else {
+        cmd.args([from, "--", &spec]);
+    }
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return Err(String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("git diff failed").to_string());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    match lines.iter().position(|l| l.starts_with("@@") || l.starts_with("Binary files")) {
+        Some(first) => {
+            lines.drain(..first);
+        }
+        None => lines.clear(),
+    }
+    Ok(lines)
+}

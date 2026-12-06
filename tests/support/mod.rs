@@ -116,6 +116,7 @@ pub struct Tree {
     opened: Vec<(PathBuf, Option<u32>, bool)>,
     sent: Vec<Sent>,
     baselines: Vec<Option<String>>,
+    diffs: Vec<PathBuf>,
     terminal: Terminal<TestBackend>,
 }
 
@@ -140,7 +141,7 @@ impl Tree {
 
     fn build(app: TreeApp, width: u16, height: u16) -> Self {
         let env = isolated_env();
-        let mut tree = Tree { app, env, lines: twig::git::LineCache::default(), git_runs: 0, watched: None, opened: Vec::new(), sent: Vec::new(), baselines: Vec::new(), terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
+        let mut tree = Tree { app, env, lines: twig::git::LineCache::default(), git_runs: 0, watched: None, opened: Vec::new(), sent: Vec::new(), baselines: Vec::new(), diffs: Vec::new(), terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
         tree.settle();
         tree.screen(); // the runtime draws once before any input arrives
         tree
@@ -157,9 +158,10 @@ impl Tree {
                 match &e {
                     twig::tree::Effect::RefreshGit(..) => self.git_runs += 1,
                     twig::tree::Effect::Watch(root) => self.watched = Some(root.clone()),
-                    twig::tree::Effect::Open(path, line, focus) => self.opened.push((path.clone(), *line, *focus)),
+                    twig::tree::Effect::Open(o) if o.diff => self.diffs.push(o.path.clone()),
+                    twig::tree::Effect::Open(o) => self.opened.push((o.path.clone(), o.line, o.focus)),
                     twig::tree::Effect::ListFiles(_) => {}
-                    twig::tree::Effect::Baseline(b) => self.baselines.push(b.clone()),
+                    twig::tree::Effect::Baseline(b) => self.baselines.push(b.as_ref().map(|b| b.commit.clone())),
                     twig::tree::Effect::SendText(b, t) => self.sent.push(Sent::Text(b.clone(), t.clone())),
                     twig::tree::Effect::Copy(t) => self.sent.push(Sent::Copy(t.clone())),
                     twig::tree::Effect::ShowInFileManager(p) => self.sent.push(Sent::Show(p.clone())),
@@ -210,6 +212,11 @@ impl Tree {
             self.send(Msg::Input(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))));
         }
         self
+    }
+
+    /// The files whose diff the tree asked the viewer to show (always with focus).
+    pub fn diffs(&self) -> &[PathBuf] {
+        &self.diffs
     }
 
     /// The baselines sent to the viewer so far, oldest first.
@@ -422,7 +429,7 @@ impl Viewer {
     }
 
     pub fn open_at(&mut self, path: &Path, line: Option<u32>) -> &mut Self {
-        self.send(twig::viewer::Msg::Request(twig::protocol::Request::Open { path: path.to_path_buf(), line, base: None }))
+        self.send(twig::viewer::Msg::Request(twig::protocol::Request::Open { path: path.to_path_buf(), line, diff: false, base: None }))
     }
 
     pub fn press(&mut self, key: &str) -> &mut Self {
@@ -527,12 +534,19 @@ impl Viewer {
     }
 
     pub fn open_against(&mut self, path: &Path, base: Option<&str>) -> &mut Self {
-        let req = twig::protocol::Request::Open { path: path.to_path_buf(), line: None, base: base.map(str::to_string) };
+        let req = twig::protocol::Request::Open { path: path.to_path_buf(), line: None, diff: false, base: base_ref(base) };
         self.send(twig::viewer::Msg::Request(req))
     }
 
+    /// Opens `path` straight into its diff.
+    pub fn open_diff(&mut self, path: &Path, base: Option<&str>) -> &mut Self {
+        let req = twig::protocol::Request::Open { path: path.to_path_buf(), line: None, diff: true, base: base_ref(base) };
+        self.send(twig::viewer::Msg::Request(req))
+    }
+
+    /// Sets the baseline to commit `base`, named "main", or HEAD when `None`.
     pub fn baseline(&mut self, base: Option<&str>) -> &mut Self {
-        self.send(twig::viewer::Msg::Request(twig::protocol::Request::Baseline { base: base.map(str::to_string) }))
+        self.send(twig::viewer::Msg::Request(twig::protocol::Request::Baseline { base: base_ref(base) }))
     }
 
     pub fn scheme(&mut self, scheme: twig::input::Scheme) -> &mut Self {
@@ -572,5 +586,17 @@ impl Viewer {
         let s: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
         let col = s.find(text).unwrap_or_else(|| panic!("no {text} on line {line}: {s}"));
         buf[(s[..col].chars().count() as u16, y)].fg
+    }
+}
+
+/// A base-branch baseline at `commit`, named "main".
+pub fn base_ref(commit: Option<&str>) -> Option<twig::protocol::BaseRef> {
+    commit.map(|c| twig::protocol::BaseRef { commit: c.to_string(), name: "main".to_string() })
+}
+
+impl Viewer {
+    /// The background colour of the first cell of the content line starting with `prefix`.
+    pub fn bg_of_line(&mut self, prefix: &str) -> Color {
+        self.cell_of_line(prefix).bg
     }
 }

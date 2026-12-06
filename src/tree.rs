@@ -39,16 +39,27 @@ pub enum Effect {
     Watch(PathBuf),
     /// List the files under this project root for Go to File.
     ListFiles(PathBuf),
-    /// Open this file in the viewer, at a line if one was asked for, moving focus there if `.2`.
-    Open(PathBuf, Option<u32>, bool),
+    /// Open this file in the viewer, at a line if one was asked for.
+    Open(Open),
     /// Type this text into Rex pane `.0` without pressing Enter.
     SendText(String, String),
     /// Put this text on the clipboard.
     Copy(String),
     ShowInFileManager(PathBuf),
     OpenDefault(PathBuf),
-    /// Tell the viewer what the baseline is now: a commit, or HEAD when `None`.
-    Baseline(Option<String>),
+    /// Tell the viewer what the baseline is now, or HEAD when `None`.
+    Baseline(Option<crate::protocol::BaseRef>),
+}
+
+/// A file to show in the viewer.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Open {
+    pub path: PathBuf,
+    pub line: Option<u32>,
+    /// Move focus to the viewer.
+    pub focus: bool,
+    /// Show the diff against the baseline rather than the contents.
+    pub diff: bool,
 }
 
 /// Runs one effect to completion and returns the message carrying its result.
@@ -141,7 +152,8 @@ impl TreeApp {
                     self.message = Some(why.clone());
                 }
                 self.git = *snap;
-                self.effects.push(Effect::Baseline(self.git.base.as_ref().map(|b| b.commit.clone())));
+                let base = self.git.base.as_ref().map(|b| crate::protocol::BaseRef { commit: b.commit.clone(), name: b.branch.clone() });
+                self.effects.push(Effect::Baseline(base));
                 self.rebuild();
                 if let Some(f) = self.finder.as_mut() {
                     f.rank(&self.git);
@@ -218,7 +230,8 @@ impl TreeApp {
             KeyCode::Char('l') | KeyCode::Right => self.expand_or_enter(),
             KeyCode::Char('h') | KeyCode::Left => self.collapse_or_leave(),
             KeyCode::Enter => self.activate(),
-            KeyCode::Char(' ' | 'o') => self.open_selected(false),
+            KeyCode::Char(' ' | 'o') => self.open_selected(false, false),
+            KeyCode::Char('d') if !ctrl => self.open_selected(true, true),
             _ => {}
         }
     }
@@ -290,7 +303,7 @@ impl TreeApp {
                 return;
             }
             Outcome::Reveal(path) => (path, None),
-            Outcome::Open(path, line) => (path.clone(), Some(Effect::Open(path, line, true))),
+            Outcome::Open(path, line) => (path.clone(), Some(Effect::Open(Open { path, line, focus: true, diff: false }))),
         };
         self.finder = None;
         self.reveal(&path);
@@ -453,14 +466,14 @@ impl TreeApp {
             }
             self.rebuild();
         } else {
-            self.open_selected(true);
+            self.open_selected(true, false);
         }
     }
 
-    /// Opens the selected file in the viewer; folders are left alone.
-    fn open_selected(&mut self, focus: bool) {
+    /// Opens the selected file, or its diff, in the viewer; folders are left alone.
+    fn open_selected(&mut self, focus: bool, diff: bool) {
         if let Some(row) = self.selected_row().filter(|r| !r.is_dir) {
-            self.effects.push(Effect::Open(row.path.clone(), None, focus));
+            self.effects.push(Effect::Open(Open { path: row.path.clone(), line: None, focus, diff }));
         }
     }
 

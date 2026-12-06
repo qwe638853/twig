@@ -13,7 +13,7 @@ use crate::env::Env;
 use crate::git::LineMark;
 use crate::highlight::FileHighlight;
 use crate::input::Scheme;
-use crate::protocol::Request;
+use crate::protocol::{BaseRef, Request};
 use crate::tree::printable;
 
 /// Text files are shown up to this size, then cut with a notice.
@@ -58,17 +58,43 @@ struct Tab {
     scroll: usize,
     /// The line asked for when the file was opened, highlighted in the gutter.
     mark: Option<usize>,
+    /// Whether the diff against the baseline is shown instead of the contents (`d`).
+    diff_mode: bool,
+    /// The diff from its first hunk, worked out while in diff mode; `Err` says why there is none.
+    diff: Option<Result<Vec<String>, String>>,
+    /// The scroll position of whichever of contents and diff isn't shown.
+    other_scroll: usize,
 }
 
 impl Tab {
     fn load(path: PathBuf) -> Self {
-        Tab { body: read_body(&path), path, marks: Vec::new(), highlight: None, scroll: 0, mark: None }
+        Tab {
+            body: read_body(&path),
+            path,
+            marks: Vec::new(),
+            highlight: None,
+            scroll: 0,
+            mark: None,
+            diff_mode: false,
+            diff: None,
+            other_scroll: 0,
+        }
     }
 
-    fn line_count(&self) -> usize {
+    /// How many lines the file has.
+    fn content_len(&self) -> usize {
         match &self.body {
             Body::Text { lines, .. } => lines.len(),
             _ => 0,
+        }
+    }
+
+    /// How many lines there are to scroll through in what is shown.
+    fn line_count(&self) -> usize {
+        match (&self.diff, self.diff_mode) {
+            (Some(Ok(lines)), true) => lines.len(),
+            (_, true) => 0,
+            (_, false) => self.content_len(),
         }
     }
 
@@ -117,8 +143,8 @@ pub fn human_size(size: u64) -> String {
 
 pub struct ViewerApp {
     env: Env,
-    /// The baseline commit gutter marks are measured against; HEAD when `None`.
-    base: Option<String>,
+    /// The baseline gutter marks and diffs are measured against; HEAD when `None`.
+    base: Option<BaseRef>,
     scheme: Scheme,
     /// A theme named with `--theme`, used for both schemes.
     theme: Option<String>,
@@ -159,9 +185,12 @@ impl ViewerApp {
 
     pub fn handle(&mut self, msg: Msg) {
         match msg {
-            Msg::Request(Request::Open { path, line, base }) => {
+            Msg::Request(Request::Open { path, line, diff, base }) => {
                 self.set_base(base);
                 self.open(path, line);
+                if self.tabs[self.active].diff_mode != diff {
+                    self.toggle_diff();
+                }
             }
             Msg::Request(Request::Baseline { base }) => self.set_base(base),
             Msg::Scheme(scheme) if scheme != self.scheme => {
@@ -200,20 +229,58 @@ impl ViewerApp {
         }
     }
 
-    /// Measures every open file against commit `base` (HEAD when `None`) from now on.
-    fn set_base(&mut self, base: Option<String>) {
+    /// Measures every open file against `base` (HEAD when `None`) from now on.
+    fn set_base(&mut self, base: Option<BaseRef>) {
+        if base == self.base {
+            return;
+        }
         self.base = base;
         for i in 0..self.tabs.len() {
-            self.tabs[i].marks = self.marks_for(&self.tabs[i]);
+            self.remeasure(i);
         }
+    }
+
+    /// Works out viewer tab `i`'s gutter marks again, and its diff if it is showing one.
+    fn remeasure(&mut self, i: usize) {
+        self.tabs[i].marks = self.marks_for(&self.tabs[i]);
+        let diff = self.tabs[i].diff_mode.then(|| crate::git::file_diff(&self.tabs[i].path, self.base_commit(), &self.env));
+        let height = self.height_for(true);
+        let tab = &mut self.tabs[i];
+        tab.diff = diff;
+        if tab.diff_mode {
+            tab.scroll = tab.scroll.min(tab.line_count().saturating_sub(height));
+        }
+    }
+
+    fn base_commit(&self) -> Option<&str> {
+        self.base.as_ref().map(|b| b.commit.as_str())
+    }
+
+    /// What the baseline is called in titles and messages.
+    fn base_name(&self) -> String {
+        self.base.as_ref().map_or_else(|| "HEAD".to_string(), |b| b.name.clone())
+    }
+
+    /// How many lines fit for contents, or for a diff, which has a title line.
+    fn height_for(&self, diff: bool) -> usize {
+        self.height.saturating_sub(usize::from(diff))
+    }
+
+    /// Switches the active viewer tab between its contents and its diff.
+    fn toggle_diff(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        tab.diff_mode = !tab.diff_mode;
+        std::mem::swap(&mut tab.scroll, &mut tab.other_scroll);
+        let i = self.active;
+        self.remeasure(i);
     }
 
     fn marks_for(&self, tab: &Tab) -> Vec<Option<LineMark>> {
         if !matches!(tab.body, Body::Text { .. }) {
             return Vec::new();
         }
-        let mut marks = vec![None; tab.line_count()];
-        for (i, m) in crate::git::line_marks(&tab.path, self.base.as_deref(), &self.env) {
+        let mut marks = vec![None; tab.content_len()];
+        for (i, m) in crate::git::line_marks(&tab.path, self.base_commit(), &self.env) {
             if let Some(slot) = marks.get_mut(i) {
                 *slot = Some(m);
             }
@@ -242,7 +309,7 @@ impl ViewerApp {
             tab.body = read_body(&tab.path);
             tab.highlight = None;
             tab.scroll = tab.scroll.min(tab.line_count().saturating_sub(height));
-            self.tabs[i].marks = self.marks_for(&self.tabs[i]);
+            self.remeasure(i);
         }
     }
 
@@ -270,6 +337,7 @@ impl ViewerApp {
                 }
             }
             KeyCode::Char('x') => self.close_tab(),
+            KeyCode::Char('d') => self.toggle_diff(),
             KeyCode::Char('O') => {
                 if let Some(tab) = self.tabs.get(self.active) {
                     self.effects.push(Effect::OpenDefault(tab.path.clone()));
@@ -301,7 +369,8 @@ impl ViewerApp {
 
     /// Keeps the active viewer tab from scrolling past its last screenful.
     fn clamp(&mut self) {
-        let height = self.height;
+        let diff = self.tabs.get(self.active).is_some_and(|t| t.diff_mode);
+        let height = self.height_for(diff);
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.scroll = tab.scroll.min(tab.line_count().saturating_sub(height));
         }
@@ -337,13 +406,31 @@ impl ViewerApp {
         let mut lines = vec![self.strip_line()];
         // Known even with nothing to scroll, so the first file opened at a line lands right.
         self.height = (area.height as usize).saturating_sub(1);
-        let (scheme, theme) = (self.scheme, self.theme.clone());
+        let (scheme, theme, base_name) = (self.scheme, self.theme.clone(), self.base_name());
         let Some(tab) = self.tabs.get_mut(self.active) else {
             lines.push(Line::styled("no file open", Style::new().fg(Color::DarkGray)));
             frame.render_widget(Paragraph::new(lines), area);
             return;
         };
         let dim = Style::new().fg(Color::DarkGray);
+        if tab.diff_mode {
+            lines.push(Line::styled(format!("Diff vs {}", printable(&base_name)), Style::new().add_modifier(Modifier::BOLD)));
+            let height = self.height.saturating_sub(1);
+            match &tab.diff {
+                Some(Ok(diff)) if diff.is_empty() => {
+                    lines.push(Line::styled(format!("no differences against {}", printable(&base_name)), dim));
+                }
+                Some(Ok(diff)) => {
+                    for l in diff.iter().skip(tab.scroll).take(height) {
+                        lines.push(diff_line(l, width, scheme));
+                    }
+                }
+                Some(Err(why)) => lines.push(Line::styled(format!("can't diff {}: {}", printable(&tab.name()), printable(why)), dim)),
+                None => {}
+            }
+            frame.render_widget(Paragraph::new(lines), area);
+            return;
+        }
         match &tab.body {
             Body::Text { lines: text, truncated } => {
                 self.height -= usize::from(*truncated).min(self.height);
@@ -412,3 +499,24 @@ impl ViewerApp {
         Line::from(spans)
     }
 }
+
+/// One line of a unified diff: added and removed lines on tinted backgrounds across the
+/// whole width, hunk headers dim.
+fn diff_line(l: &str, width: usize, scheme: Scheme) -> Line<'static> {
+    let (added, removed) = match scheme {
+        Scheme::Dark => (Color::Rgb(0x1f, 0x3d, 0x2a), Color::Rgb(0x4b, 0x22, 0x27)),
+        Scheme::Light => (Color::Rgb(0xda, 0xfb, 0xe1), Color::Rgb(0xff, 0xeb, 0xe9)),
+    };
+    let style = match l.as_bytes().first() {
+        Some(b'+') => Style::new().bg(added),
+        Some(b'-') => Style::new().bg(removed),
+        Some(b'@') => Style::new().fg(Color::Cyan),
+        Some(b'\\') => Style::new().fg(Color::DarkGray),
+        _ if l.starts_with("Binary files") => Style::new().fg(Color::DarkGray),
+        _ => Style::new(),
+    };
+    let text: String = printable(&l.replace('\t', "    ")).chars().take(width).collect();
+    let pad = width.saturating_sub(Span::raw(&text).width());
+    Line::from(vec![Span::styled(text, style), Span::styled(" ".repeat(pad), style)])
+}
+
