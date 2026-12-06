@@ -1,7 +1,9 @@
 //! Reading git state by running the git CLI (ADR-0003).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 use crate::env::Env;
 
@@ -68,6 +70,61 @@ pub struct Snapshot {
     pub files: std::collections::HashMap<PathBuf, FileStatus>,
     /// Folders containing changes, by absolute path, with the most important kind inside.
     pub dirs: std::collections::HashMap<PathBuf, Kind>,
+    /// Line counts of changed text files by absolute path; binary files have none.
+    pub counts: HashMap<PathBuf, Counts>,
+}
+
+/// Lines added and removed in one file against the baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Counts {
+    pub added: u32,
+    pub removed: u32,
+}
+
+/// Untracked files are not in `git diff`, so twig counts their lines itself. Counting a file
+/// again is skipped while its modification time and size stay the same.
+#[derive(Debug, Default)]
+pub struct LineCache {
+    seen: HashMap<PathBuf, (SystemTime, u64, Option<u32>)>,
+}
+
+/// Untracked files larger than this get no line count.
+const MAX_COUNTED: u64 = 2 * 1024 * 1024;
+
+impl LineCache {
+    /// Line counts for these untracked files, forgetting every file not among them.
+    fn count(&mut self, paths: &[&Path]) -> HashMap<PathBuf, Counts> {
+        let mut seen = HashMap::new();
+        let mut counts = HashMap::new();
+        for &path in paths {
+            // Not following symlinks: git records a symlink, not what it points at.
+            let Ok(meta) = path.symlink_metadata() else { continue };
+            if !meta.is_file() || meta.len() > MAX_COUNTED {
+                continue;
+            }
+            let key = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
+            let lines = match self.seen.remove(path) {
+                Some((t, n, lines)) if (t, n) == key => lines,
+                _ => std::fs::read(path).ok().and_then(|b| text_lines(&b)),
+            };
+            seen.insert(path.to_path_buf(), (key.0, key.1, lines));
+            if let Some(added) = lines {
+                counts.insert(path.to_path_buf(), Counts { added, removed: 0 });
+            }
+        }
+        self.seen = seen;
+        counts
+    }
+}
+
+/// How many lines `bytes` holds, or `None` if it looks binary (a NUL in its first 8000 bytes, as git decides).
+fn text_lines(bytes: &[u8]) -> Option<u32> {
+    if bytes[..bytes.len().min(8000)].contains(&0) {
+        return None;
+    }
+    let newlines = bytes.iter().filter(|&&b| b == b'\n').count();
+    let unterminated = usize::from(bytes.last().is_some_and(|&b| b != b'\n'));
+    u32::try_from(newlines + unterminated).ok()
 }
 
 impl Snapshot {
@@ -81,15 +138,54 @@ impl Snapshot {
 }
 
 /// Reads the status of the repository containing `dir`. Outside a repository, the snapshot is empty.
-pub fn snapshot(dir: &Path, env: &Env) -> Snapshot {
+pub fn snapshot(dir: &Path, env: &Env, cache: &mut LineCache) -> Snapshot {
     let Some(top) = toplevel(dir, env) else { return Snapshot::default() };
     let out = git(&top, env)
         .args(["status", "--porcelain=v1", "-z", "-b", "--untracked-files=all"])
         .output();
-    match out {
+    let mut snap = match out {
         Ok(out) if out.status.success() => parse_status(&top, &out.stdout),
-        _ => Snapshot::default(),
+        _ => return Snapshot::default(),
+    };
+    // Fails before the first commit, when there is no HEAD to count against: then no counts at all.
+    let out = git(&top, env)
+        .args(["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "-M", "HEAD", "--"])
+        .output();
+    if let Ok(out) = out
+        && out.status.success()
+    {
+        snap.counts = parse_numstat(&top, &out.stdout);
+        let untracked: Vec<&Path> =
+            snap.files.iter().filter(|(_, s)| s.kind == Kind::Untracked).map(|(p, _)| p.as_path()).collect();
+        let counted = cache.count(&untracked);
+        snap.counts.extend(counted);
     }
+    snap
+}
+
+/// Parses `git diff --numstat -z` output for the work tree at `top`, keyed by the new path.
+///
+/// A record is `added TAB removed TAB path NUL`; for a rename the path is empty and the old
+/// and new paths follow as two more NUL-terminated fields. Binary files report `-` counts
+/// and are left out.
+pub fn parse_numstat(top: &Path, raw: &[u8]) -> HashMap<PathBuf, Counts> {
+    let mut counts = HashMap::new();
+    let mut fields = raw.split(|&b| b == 0);
+    while let Some(rec) = fields.next() {
+        let mut parts = rec.splitn(3, |&b| b == b'\t');
+        let (Some(added), Some(removed), Some(mut path)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        if path.is_empty() {
+            fields.next(); // the old path
+            path = fields.next().unwrap_or_default();
+        }
+        let number = |b: &[u8]| std::str::from_utf8(b).ok()?.parse::<u32>().ok();
+        if let (Some(added), Some(removed)) = (number(added), number(removed))
+            && !path.is_empty()
+        {
+            counts.insert(top.join(String::from_utf8_lossy(path).as_ref()), Counts { added, removed });
+        }
+    }
+    counts
 }
 
 /// Parses `git status --porcelain=v1 -z -b` output for the work tree at `top`.

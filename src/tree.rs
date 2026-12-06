@@ -34,9 +34,9 @@ pub enum Effect {
 }
 
 /// Runs one effect to completion and returns the message carrying its result.
-pub fn run_effect(effect: Effect, env: &Env) -> Option<Msg> {
+pub fn run_effect(effect: Effect, env: &Env, lines: &mut git::LineCache) -> Option<Msg> {
     match effect {
-        Effect::RefreshGit(root) => Some(Msg::Git(git::snapshot(&root, env))),
+        Effect::RefreshGit(root) => Some(Msg::Git(git::snapshot(&root, env, lines))),
         Effect::Watch(_) => None,
     }
 }
@@ -59,6 +59,8 @@ pub struct TreeApp {
     offset: usize,
     height: usize,
     git: Snapshot,
+    /// Whether changed files show their line counts (`n`).
+    show_counts: bool,
     /// The project root's own ignore rules, used to skip git runs for changes in ignored paths.
     ignores: ignore::gitignore::Gitignore,
     effects: Vec<Effect>,
@@ -76,7 +78,7 @@ impl TreeApp {
     pub fn new(start: &Path, env: &Env) -> Self {
         let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
         let root = crate::git::toplevel(&start, env).unwrap_or_else(|| start.clone());
-        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), has_terminal: false, following: false, last_cwd: Some(start), message: None, quit: false };
+        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), show_counts: true, ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), has_terminal: false, following: false, last_cwd: Some(start), message: None, quit: false };
         app.load_ignores();
         app.rebuild();
         app.refresh_git();
@@ -119,6 +121,7 @@ impl TreeApp {
             KeyCode::Char('g') | KeyCode::Home => self.sel = 0,
             KeyCode::Char('G') | KeyCode::End => self.sel = self.rows.len().saturating_sub(1),
             KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('n') => self.show_counts = !self.show_counts,
             KeyCode::Char('f') if self.has_terminal => self.following = !self.following,
             KeyCode::Char('u') => self.root_up(),
             KeyCode::Char('C') => self.root_here(),
@@ -397,14 +400,28 @@ impl TreeApp {
                 (None, Some(&kind)) if row.is_dir => (style_for(kind).remove_modifier(Modifier::CROSSED_OUT), '●'),
                 _ => (Style::new(), ' '),
             };
-            let used = prefix.chars().count() + row.name.chars().count() + 1;
+            let mut counts = match self.git.counts.get(&row.path) {
+                Some(c) if self.show_counts && !row.is_dir => count_spans(*c),
+                _ => Vec::new(),
+            };
+            let name_width = Span::raw(&prefix).width() + Span::raw(&row.name).width();
+            let counts_width: usize = counts.iter().map(Span::width).sum::<usize>() + 1;
+            // Counts never squeeze the name: they need a space on either side of them to show.
+            if counts.is_empty() || name_width + 1 + counts_width + 1 > width {
+                counts.clear();
+            } else {
+                counts.push(Span::raw(" "));
+            }
+            let used = name_width + counts.iter().map(Span::width).sum::<usize>() + 1;
             let pad = " ".repeat(width.saturating_sub(used));
-            let mut line = Line::from(vec![
+            let mut spans = vec![
                 Span::styled(prefix, Style::new().fg(Color::DarkGray)),
                 Span::styled(row.name.clone(), style),
                 Span::raw(pad),
-                Span::styled(mark.to_string(), style.remove_modifier(Modifier::CROSSED_OUT)),
-            ]);
+            ];
+            spans.extend(counts);
+            spans.push(Span::styled(mark.to_string(), style.remove_modifier(Modifier::CROSSED_OUT)));
+            let mut line = Line::from(spans);
             if i == self.sel {
                 line = line.style(Style::new().add_modifier(Modifier::REVERSED));
             }
@@ -416,6 +433,21 @@ impl TreeApp {
         }
         frame.render_widget(Paragraph::new(lines), area);
     }
+}
+
+/// `+N −M` for a file's line counts, leaving out a side that is zero.
+fn count_spans(c: git::Counts) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    if c.added > 0 {
+        spans.push(Span::styled(format!("+{}", c.added), Style::new().fg(Color::Green)));
+    }
+    if c.removed > 0 {
+        if !spans.is_empty() {
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(format!("−{}", c.removed), Style::new().fg(Color::Red)));
+    }
+    spans
 }
 
 /// VS Code's git decoration colours, in the terminal's 16-colour palette.

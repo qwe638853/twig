@@ -86,6 +86,7 @@ impl Repo {
 pub struct Tree {
     app: TreeApp,
     env: Env,
+    lines: twig::git::LineCache,
     git_runs: usize,
     watched: Option<PathBuf>,
     terminal: Terminal<TestBackend>,
@@ -107,7 +108,7 @@ impl Tree {
 
     fn build(app: TreeApp, width: u16, height: u16) -> Self {
         let env = isolated_env();
-        let mut tree = Tree { app, env, git_runs: 0, watched: None, terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
+        let mut tree = Tree { app, env, lines: twig::git::LineCache::default(), git_runs: 0, watched: None, terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
         tree.settle();
         tree.screen(); // the runtime draws once before any input arrives
         tree
@@ -125,7 +126,7 @@ impl Tree {
                     twig::tree::Effect::RefreshGit(_) => self.git_runs += 1,
                     twig::tree::Effect::Watch(root) => self.watched = Some(root.clone()),
                 }
-                if let Some(msg) = twig::tree::run_effect(e, &self.env) {
+                if let Some(msg) = twig::tree::run_effect(e, &self.env, &mut self.lines) {
                     self.app.handle(msg);
                 }
             }
@@ -265,6 +266,21 @@ impl Tree {
     /// The text modifiers (bold, crossed out, ...) of the first cell of `name` on screen.
     pub fn modifiers_of(&mut self, name: &str) -> ratatui::style::Modifier {
         self.cell_of(name).modifier
+    }
+
+    /// The foreground colour of the first cell of `text` on the row named `name`.
+    pub fn colour_in(&mut self, name: &str, text: &str) -> Color {
+        self.terminal.draw(|f| self.app.draw(f)).unwrap();
+        let buf = self.terminal.backend().buffer().clone();
+        for y in 1..buf.area.height {
+            let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
+            if row_name(line.trim()) == name {
+                let col = line.rfind(text).unwrap_or_else(|| panic!("no {text} on row {name}"));
+                let x = line[..col].chars().count() as u16;
+                return buf[(x, y)].fg;
+            }
+        }
+        panic!("no row named {name}");
     }
 
     fn cell_of(&mut self, name: &str) -> ratatui::buffer::Cell {

@@ -89,11 +89,12 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>) -> std::io::Result<()> 
     let snap_tx = tx.clone();
     let git_env = env.clone();
     thread::spawn(move || {
+        let mut lines = twig::git::LineCache::default();
         while let Ok(mut root) = git_rx.recv() {
             while let Ok(newer) = git_rx.try_recv() {
                 root = newer;
             }
-            if let Some(msg) = twig::tree::run_effect(Effect::RefreshGit(root), &git_env)
+            if let Some(msg) = twig::tree::run_effect(Effect::RefreshGit(root), &git_env, &mut lines)
                 && snap_tx.send(msg).is_err()
             {
                 break;

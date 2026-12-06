@@ -171,6 +171,7 @@ fn shows_a_one_letter_status_at_the_right_edge() {
     repo.git(&["add", "staged.txt", "added.txt"]);
 
     let mut tree = Tree::open_sized(repo.path(), 30, 10);
+    tree.press("n"); // line counts off: this is about the letter
 
     let screen = tree.screen();
     assert_eq!(screen[1], format!("{:<29}{}", "  added.txt", "A"));
