@@ -1,0 +1,255 @@
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::Color;
+use twig::env::Env;
+use twig::tree::{Msg, TreeApp};
+
+/// Git settings that keep the user's global config out of the tests.
+fn isolated_env() -> Env {
+    Env::isolated()
+}
+
+/// A throwaway git repository.
+pub struct Repo {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Repo {
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().unwrap();
+        let repo = Repo { _dir: dir, root };
+        repo.git(&["init", "-q", "-b", "main"]);
+        repo
+    }
+
+    /// A plain directory that is not a git repository.
+    pub fn plain() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().unwrap();
+        Repo { _dir: dir, root }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn join(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    pub fn write(&self, rel: &str, content: &str) -> &Self {
+        let p = self.join(rel);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(p, content).unwrap();
+        self
+    }
+
+    pub fn mkdir(&self, rel: &str) -> &Self {
+        std::fs::create_dir_all(self.join(rel)).unwrap();
+        self
+    }
+
+    pub fn remove(&self, rel: &str) -> &Self {
+        std::fs::remove_file(self.join(rel)).unwrap();
+        self
+    }
+
+    pub fn git(&self, args: &[&str]) -> &Self {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(&self.root);
+        cmd.args(["-c", "user.name=twig", "-c", "user.email=twig@example.com", "-c", "commit.gpgsign=false"]);
+        cmd.args(args);
+        for (k, v) in isolated_env().git_vars() {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("run git");
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        self
+    }
+
+    pub fn commit_all(&self) -> &Self {
+        self.git(&["add", "-A"]).git(&["commit", "-q", "-m", "commit"])
+    }
+}
+
+/// The tree driven synchronously and drawn to a test backend.
+pub struct Tree {
+    app: TreeApp,
+    env: Env,
+    git_runs: usize,
+    terminal: Terminal<TestBackend>,
+}
+
+impl Tree {
+    pub fn open(dir: &Path) -> Self {
+        Self::open_sized(dir, 40, 20)
+    }
+
+    pub fn open_sized(dir: &Path, width: u16, height: u16) -> Self {
+        let env = isolated_env();
+        let app = TreeApp::new(dir, &env);
+        let mut tree = Tree { app, env, git_runs: 0, terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
+        tree.settle();
+        tree.screen(); // the runtime draws once before any input arrives
+        tree
+    }
+
+    /// Runs every effect the app asked for, feeding the results back, until it asks for nothing.
+    fn settle(&mut self) {
+        loop {
+            let effects = self.app.take_effects();
+            if effects.is_empty() {
+                break;
+            }
+            for e in effects {
+                if matches!(e, twig::tree::Effect::RefreshGit(_)) {
+                    self.git_runs += 1;
+                }
+                if let Some(msg) = twig::tree::run_effect(e, &self.env) {
+                    self.app.handle(msg);
+                }
+            }
+        }
+    }
+
+    pub fn send(&mut self, msg: Msg) -> &mut Self {
+        self.app.handle(msg);
+        self.settle();
+        self
+    }
+
+    /// Presses one key, written as in keys.conf: `j`, `G`, `enter`, `left`, `ctrl+d`.
+    pub fn press(&mut self, key: &str) -> &mut Self {
+        let (mods, name) = match key.strip_prefix("ctrl+") {
+            Some(rest) => (KeyModifiers::CONTROL, rest),
+            None => (KeyModifiers::NONE, key),
+        };
+        let code = match name {
+            "enter" => KeyCode::Enter,
+            "esc" => KeyCode::Esc,
+            "up" => KeyCode::Up,
+            "down" => KeyCode::Down,
+            "left" => KeyCode::Left,
+            "right" => KeyCode::Right,
+            "home" => KeyCode::Home,
+            "end" => KeyCode::End,
+            "pgup" => KeyCode::PageUp,
+            "pgdn" => KeyCode::PageDown,
+            s if s.chars().count() == 1 => KeyCode::Char(s.chars().next().unwrap()),
+            other => panic!("unknown key {other}"),
+        };
+        self.send(Msg::Input(Event::Key(KeyEvent::new(code, mods))))
+    }
+
+    pub fn press_all(&mut self, keys: &[&str]) -> &mut Self {
+        for k in keys {
+            self.press(k);
+        }
+        self
+    }
+
+    /// Tells the tree these paths changed on disk, as the watcher would.
+    pub fn fs_changed(&mut self, paths: &[PathBuf]) -> &mut Self {
+        self.send(Msg::FsChanged(paths.to_vec()))
+    }
+
+    /// How many times the tree has asked for git status so far.
+    pub fn git_runs(&self) -> usize {
+        self.git_runs
+    }
+
+    pub fn quit_requested(&self) -> bool {
+        self.app.should_quit()
+    }
+
+    /// Every line of the pane, right-trimmed.
+    pub fn screen(&mut self) -> Vec<String> {
+        self.terminal.draw(|f| self.app.draw(f)).unwrap();
+        let buf = self.terminal.backend().buffer();
+        let area = buf.area;
+        (0..area.height)
+            .map(|y| {
+                let line: String = (0..area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
+                line.trim_end().to_string()
+            })
+            .collect()
+    }
+
+    /// The tree's rows as drawn: every non-empty line below the header, trimmed.
+    pub fn full_rows(&mut self) -> Vec<String> {
+        self.screen().into_iter().skip(1).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+    }
+
+    /// The tree's rows without their right-edge columns: the folder arrow and the name.
+    pub fn rows(&mut self) -> Vec<String> {
+        self.full_rows()
+            .into_iter()
+            .map(|r| r.trim_start_matches(['│', ' ']).split("  ").next().unwrap_or("").to_string())
+            .collect()
+    }
+
+    pub fn header(&mut self) -> String {
+        self.screen()[0].clone()
+    }
+
+    /// The row whose name is `name`, as drawn.
+    pub fn row(&mut self, name: &str) -> String {
+        self.full_rows()
+            .into_iter()
+            .find(|r| row_name(r) == name)
+            .unwrap_or_else(|| panic!("no row named {name}"))
+    }
+
+    /// The name on the selected row.
+    pub fn selected(&mut self) -> String {
+        self.terminal.draw(|f| self.app.draw(f)).unwrap();
+        let buf = self.terminal.backend().buffer().clone();
+        for y in 1..buf.area.height {
+            if buf[(0, y)].modifier.contains(ratatui::style::Modifier::REVERSED) {
+                let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
+                return row_name(line.trim());
+            }
+        }
+        panic!("no row is selected");
+    }
+
+    /// The foreground colour of the first cell of `name` on screen.
+    pub fn colour_of(&mut self, name: &str) -> Color {
+        self.cell_of(name).fg
+    }
+
+    /// The text modifiers (bold, crossed out, ...) of the first cell of `name` on screen.
+    pub fn modifiers_of(&mut self, name: &str) -> ratatui::style::Modifier {
+        self.cell_of(name).modifier
+    }
+
+    fn cell_of(&mut self, name: &str) -> ratatui::buffer::Cell {
+        self.terminal.draw(|f| self.app.draw(f)).unwrap();
+        let buf = self.terminal.backend().buffer().clone();
+        for y in 1..buf.area.height {
+            let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
+            if row_name(line.trim()) == name {
+                let col = line.find(name).unwrap();
+                let x = line[..col].chars().count() as u16;
+                return buf[(x, y)].clone();
+            }
+        }
+        panic!("no row named {name}");
+    }
+}
+
+/// The name in a drawn row: the text after the folder arrow, before any right-edge columns.
+pub fn row_name(row: &str) -> String {
+    let row = row.trim_start_matches(['│', '›', '⌄', ' ']);
+    row.split("  ").next().unwrap_or("").trim().to_string()
+}
