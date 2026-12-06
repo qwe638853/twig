@@ -93,6 +93,21 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
     if find {
         app = app.finding();
     }
+
+    // Draw before setting anything else up: watching a large tree takes a while, and the
+    // tree should appear at once (target: within 100 ms).
+    let mut terminal = ratatui::init();
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
+    // Unambiguous keys (kitty keyboard protocol): Esc at once, cmd+ and alt+ bindable.
+    // Terminals without it ignore the request.
+    let _ = ratatui::crossterm::execute!(
+        std::io::stdout(),
+        ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    );
+    if let Err(e) = terminal.draw(|f| app.draw(f)) {
+        ratatui::restore();
+        return Err(e);
+    }
     // Kept alive for the life of the tree; dropping it stops `rex events`.
     let _follower = match follow {
         Some(block) => {
@@ -157,9 +172,9 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
     let (view_tx, view_rx) = mpsc::channel::<ViewerJob>();
     let notice_tx = tx.clone();
     let tree_block = std::env::var("REX_BLOCK").unwrap_or_default();
-    let terminal = follow.map(str::to_string);
+    let followed = follow.map(str::to_string);
     thread::spawn(move || {
-        let link = twig::rex::ViewerLink { tree: &tree_block, terminal: terminal.as_deref(), theme: theme.as_deref(), icons };
+        let link = twig::rex::ViewerLink { tree: &tree_block, terminal: followed.as_deref(), theme: theme.as_deref(), icons };
         let mut base = None;
         // The viewer last reached; baseline updates go only there and never open one.
         let mut socket: Option<PathBuf> = None;
@@ -199,7 +214,7 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
     let fs_tx = tx.clone();
     let watched = std::sync::Arc::new(std::sync::Mutex::new(app.root().to_path_buf()));
     let watch_root = watched.clone();
-    let mut watcher = new_debouncer(Duration::from_millis(250), move |res: DebounceEventResult| {
+    let watcher = new_debouncer(Duration::from_millis(250), move |res: DebounceEventResult| {
         let paths: Vec<PathBuf> = match res {
             Ok(DebouncedEventBatch::Events(events)) => events.into_iter().map(|e| e.path).collect(),
             // The OS dropped events: treat the whole root as changed.
@@ -209,18 +224,21 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
         if !paths.is_empty() {
             let _ = fs_tx.send(Msg::FsChanged(paths));
         }
-    })
-    .map_err(std::io::Error::other)?;
-    watcher.watcher().watch(app.root(), RecursiveMode::Recursive).map_err(std::io::Error::other)?;
+    });
+    // Without a watcher the tree still works; it just doesn't refresh by itself.
+    let mut watcher = match watcher {
+        Ok(mut w) => {
+            if let Err(e) = w.watcher().watch(app.root(), RecursiveMode::Recursive) {
+                app.handle(Msg::Notice(format!("not watching for changes: {e}")));
+            }
+            Some(w)
+        }
+        Err(e) => {
+            app.handle(Msg::Notice(format!("not watching for changes: {e}")));
+            None
+        }
+    };
 
-    let mut terminal = ratatui::init();
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
-    // Unambiguous keys (kitty keyboard protocol): Esc at once, cmd+ and alt+ bindable.
-    // Terminals without it ignore the request.
-    let _ = ratatui::crossterm::execute!(
-        std::io::stdout(),
-        ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-    );
     let result = (|| -> std::io::Result<()> {
         loop {
             for effect in app.take_effects() {
@@ -255,9 +273,9 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
                         thread::spawn(move || twig::actions::open_default(&path));
                     }
                     Effect::Watch(root) => {
-                        if let Ok(mut current) = watched.lock() {
-                            let _ = watcher.watcher().unwatch(&current);
-                            let _ = watcher.watcher().watch(&root, RecursiveMode::Recursive);
+                        if let (Ok(mut current), Some(w)) = (watched.lock(), watcher.as_mut()) {
+                            let _ = w.watcher().unwatch(&current);
+                            let _ = w.watcher().watch(&root, RecursiveMode::Recursive);
                             *current = root;
                         }
                     }

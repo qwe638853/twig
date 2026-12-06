@@ -2,6 +2,9 @@
 name = "twig"
 version = "0.1.0"
 edition = "2024"
+description = "A lightweight project tree and read-only viewer for the Rex terminal"
+license = "MIT"
+readme = "README.md"
 
 [dependencies]
 ignore = "0.4.35"
