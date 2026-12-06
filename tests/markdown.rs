@@ -179,7 +179,10 @@ fn the_rendering_scrolls() {
 #[test]
 fn control_characters_in_markdown_are_drawn_harmlessly() {
     let dir = Repo::plain();
-    dir.write("evil.md", "# a\x1b]0;x\x07b\n\ntext \x1b[31mred\n");
+    dir.write(
+        "evil.md",
+        "# a\x1b]0;x\x07b\n\ntext \x1b[31mred `co\x1b]0;de\x07` [l](http://x/\x1b]0;u\x07) ![i](\x1b[2J)\n\n| \x1b[5m | b |\n|---|---|\n| c | d |\n\n```\n\x1b[31m\n```\n",
+    );
     let mut v = Viewer::new(40, 10);
 
     v.open(&dir.join("evil.md"));

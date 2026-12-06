@@ -114,7 +114,7 @@ impl Renderer<'_> {
             }
             Event::Code(t) => {
                 let style = self.style().patch(Style::new().fg(Color::Yellow));
-                self.words.push(Some((style, t.to_string())));
+                self.words.push(Some((style, printable(&t))));
             }
             Event::SoftBreak => {
                 let style = self.style();
@@ -253,7 +253,7 @@ impl Renderer<'_> {
                     // The address after the text, unless the text already is the address.
                     if !url.is_empty() && shown.trim() != url && !url.starts_with('#') {
                         self.words.push(Some((Style::new(), " ".into())));
-                        self.words.push(Some((Style::new().fg(Color::DarkGray), format!("({url})"))));
+                        self.words.push(Some((Style::new().fg(Color::DarkGray), format!("({})", printable(&url)))));
                     }
                 }
             }
