@@ -6,12 +6,34 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// `path` as one shell word: bare when every character is safe, otherwise single-quoted.
+///
+/// The word is typed into a terminal, where a control character is a keystroke even inside
+/// quotes (a newline submits an agent's prompt, Ctrl-C or ESC drive the line editor). A path
+/// holding one is written in ANSI-C quoting, `$'...'`, with every control character as `\xNN`.
 pub fn shell_quote(path: &str) -> String {
     let safe = |c: char| c.is_ascii_alphanumeric() || "_-./,:@%+=".contains(c);
     if !path.is_empty() && path.chars().all(safe) {
         return path.to_string();
     }
-    format!("'{}'", path.replace('\'', r"'\''"))
+    if !path.chars().any(char::is_control) {
+        return format!("'{}'", path.replace('\'', r"'\''"));
+    }
+    let mut out = String::from("$'");
+    for c in path.chars() {
+        match c {
+            '\\' => out.push_str(r"\\"),
+            '\'' => out.push_str(r"\'"),
+            c if c.is_control() => {
+                let mut buf = [0; 4];
+                for b in c.encode_utf8(&mut buf).bytes() {
+                    out.push_str(&format!("\\x{b:02x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
 }
 
 /// The OSC 52 sequence that asks the terminal to put `text` on the system clipboard.

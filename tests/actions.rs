@@ -149,6 +149,27 @@ fn shell_quote_leaves_plain_paths_bare() {
 }
 
 #[test]
+fn shell_quote_never_types_a_control_character() {
+    assert_eq!(shell_quote("/a\nrm -rf ~\n"), r"$'/a\x0arm -rf ~\x0a'");
+    assert_eq!(shell_quote("/x\x1b[201~\x03'\\"), r"$'/x\x1b[201~\x03\'\\'");
+    assert_eq!(shell_quote("/c1\u{85}"), r"$'/c1\xc2\x85'");
+    for nasty in ["/a\nb", "/a\rb", "/a\x7fb", "/a\x1bb", "/a\u{9b}b"] {
+        assert!(!shell_quote(nasty).chars().any(char::is_control), "{nasty:?}");
+    }
+}
+
+#[test]
+fn a_sends_a_name_with_a_newline_without_any_control_character() {
+    let repo = repo_with(&["evil\nname"]);
+    let mut tree = Tree::open_following(repo.path());
+
+    tree.press("a");
+
+    let dir = repo.path().to_string_lossy().into_owned();
+    assert_eq!(tree.sent(), [Sent::Text(TERMINAL.into(), format!("$'{dir}/evil\\x0aname' "))]);
+}
+
+#[test]
 fn osc52_wraps_base64_text_for_the_clipboard() {
     assert_eq!(osc52("src/main.rs"), "\x1b]52;c;c3JjL21haW4ucnM=\x07");
 }
