@@ -30,6 +30,15 @@ pub fn toplevel(dir: &Path, env: &Env) -> Option<PathBuf> {
     Some(PathBuf::from(s.trim_end_matches('\n')))
 }
 
+/// `git ls-files -z` for tracked plus untracked, non-ignored files under `dir`, relative to it.
+pub fn ls_files(dir: &Path, env: &Env) -> Option<Vec<u8>> {
+    let out = git(dir, env)
+        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"])
+        .output()
+        .ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
 /// How a path differs from the baseline, in rising order of importance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {

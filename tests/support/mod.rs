@@ -101,6 +101,7 @@ pub struct Tree {
     lines: twig::git::LineCache,
     git_runs: usize,
     watched: Option<PathBuf>,
+    opened: Vec<(PathBuf, Option<u32>)>,
     terminal: Terminal<TestBackend>,
 }
 
@@ -118,9 +119,14 @@ impl Tree {
         Self::build(TreeApp::new(dir, &isolated_env()).following(), 40, 20)
     }
 
+    /// A tree started straight into Go to File, as with `twig tree --find`.
+    pub fn open_finding(dir: &Path) -> Self {
+        Self::build(TreeApp::new(dir, &isolated_env()).finding(), 40, 20)
+    }
+
     fn build(app: TreeApp, width: u16, height: u16) -> Self {
         let env = isolated_env();
-        let mut tree = Tree { app, env, lines: twig::git::LineCache::default(), git_runs: 0, watched: None, terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
+        let mut tree = Tree { app, env, lines: twig::git::LineCache::default(), git_runs: 0, watched: None, opened: Vec::new(), terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
         tree.settle();
         tree.screen(); // the runtime draws once before any input arrives
         tree
@@ -137,6 +143,8 @@ impl Tree {
                 match &e {
                     twig::tree::Effect::RefreshGit(..) => self.git_runs += 1,
                     twig::tree::Effect::Watch(root) => self.watched = Some(root.clone()),
+                    twig::tree::Effect::Open(path, line) => self.opened.push((path.clone(), *line)),
+                    twig::tree::Effect::ListFiles(_) => {}
                 }
                 if let Some(msg) = twig::tree::run_effect(e, &self.env, &mut self.lines) {
                     self.app.handle(msg);
@@ -168,10 +176,36 @@ impl Tree {
             "end" => KeyCode::End,
             "pgup" => KeyCode::PageUp,
             "pgdn" => KeyCode::PageDown,
+            "tab" => KeyCode::Tab,
+            "backspace" => KeyCode::Backspace,
+            "f12" => KeyCode::F(12),
             s if s.chars().count() == 1 => KeyCode::Char(s.chars().next().unwrap()),
             other => panic!("unknown key {other}"),
         };
         self.send(Msg::Input(Event::Key(KeyEvent::new(code, mods))))
+    }
+
+    /// Types each character of `text` as a key press.
+    pub fn type_text(&mut self, text: &str) -> &mut Self {
+        for c in text.chars() {
+            self.send(Msg::Input(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))));
+        }
+        self
+    }
+
+    /// The files the tree asked the viewer to open, with their lines.
+    pub fn opened(&self) -> &[(PathBuf, Option<u32>)] {
+        &self.opened
+    }
+
+    /// Go to File's results as drawn, below its prompt: trimmed, without the right-edge columns.
+    pub fn results(&mut self) -> Vec<String> {
+        self.screen()
+            .into_iter()
+            .skip(2)
+            .map(|l| l.trim().split("  ").next().unwrap_or("").to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
     }
 
     pub fn press_all(&mut self, keys: &[&str]) -> &mut Self {
@@ -286,8 +320,13 @@ impl Tree {
         self.cell_of(name).modifier
     }
 
-    /// The foreground colour of the first cell of `text` on the row named `name`.
+    /// The foreground colour of the last `text` on the row named `name`.
     pub fn colour_in(&mut self, name: &str, text: &str) -> Color {
+        self.cell_in(name, text).fg
+    }
+
+    /// The cell where the last `text` on the row named `name` starts.
+    pub fn cell_in(&mut self, name: &str, text: &str) -> ratatui::buffer::Cell {
         self.terminal.draw(|f| self.app.draw(f)).unwrap();
         let buf = self.terminal.backend().buffer().clone();
         for y in 1..buf.area.height {
@@ -295,7 +334,7 @@ impl Tree {
             if row_name(line.trim()) == name {
                 let col = line.rfind(text).unwrap_or_else(|| panic!("no {text} on row {name}"));
                 let x = line[..col].chars().count() as u16;
-                return buf[(x, y)].fg;
+                return buf[(x, y)].clone();
             }
         }
         panic!("no row named {name}");

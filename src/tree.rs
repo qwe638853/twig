@@ -4,12 +4,14 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use ratatui::Frame;
+use ratatui::layout::Rect;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::env::Env;
+use crate::finder::{self, Finder, Outcome};
 use crate::git::{self, Against, Kind, Snapshot};
 
 /// Something that happened, fed to the tree.
@@ -22,6 +24,8 @@ pub enum Msg {
     FollowedCwd(PathBuf),
     /// The followed terminal went away.
     FollowedClosed,
+    /// Go to File's candidates under this project root.
+    Files(PathBuf, Vec<PathBuf>),
 }
 
 /// Work the tree asks its runtime to do.
@@ -31,13 +35,21 @@ pub enum Effect {
     RefreshGit(PathBuf, Against),
     /// Watch this directory (recursively) for changes instead of the previous one.
     Watch(PathBuf),
+    /// List the files under this project root for Go to File.
+    ListFiles(PathBuf),
+    /// Open this file in the viewer, at a line if one was asked for.
+    Open(PathBuf, Option<u32>),
 }
 
 /// Runs one effect to completion and returns the message carrying its result.
 pub fn run_effect(effect: Effect, env: &Env, lines: &mut git::LineCache) -> Option<Msg> {
     match effect {
         Effect::RefreshGit(root, against) => Some(Msg::Git(Box::new(git::snapshot(&root, env, against, lines)))),
-        Effect::Watch(_) => None,
+        Effect::ListFiles(root) => {
+            let files = finder::list_files(&root, env);
+            Some(Msg::Files(root, files))
+        }
+        Effect::Watch(_) | Effect::Open(..) => None,
     }
 }
 
@@ -73,6 +85,8 @@ pub struct TreeApp {
     following: bool,
     /// The followed terminal's last known directory; reports of the same one are ignored.
     last_cwd: Option<PathBuf>,
+    /// Go to File, while it is open.
+    finder: Option<Finder>,
     /// A message on the bottom line, kept until another replaces it.
     message: Option<String>,
     quit: bool,
@@ -82,11 +96,17 @@ impl TreeApp {
     pub fn new(start: &Path, env: &Env) -> Self {
         let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
         let root = crate::git::toplevel(&start, env).unwrap_or_else(|| start.clone());
-        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), show_counts: true, against: Against::Head, changes_only: false, ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), has_terminal: false, following: false, last_cwd: Some(start), message: None, quit: false };
+        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), show_counts: true, against: Against::Head, changes_only: false, ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), has_terminal: false, following: false, last_cwd: Some(start), finder: None, message: None, quit: false };
         app.load_ignores();
         app.rebuild();
         app.refresh_git();
         app
+    }
+
+    /// Starts the tree with Go to File open.
+    pub fn finding(mut self) -> Self {
+        self.open_finder();
+        self
     }
 
     /// Makes the tree track the followed terminal's directory.
@@ -98,7 +118,13 @@ impl TreeApp {
 
     pub fn handle(&mut self, msg: Msg) {
         match msg {
-            Msg::Input(Event::Key(key)) if key.kind != KeyEventKind::Release => self.key(key),
+            Msg::Input(Event::Key(key)) if key.kind != KeyEventKind::Release => match self.finder.as_mut() {
+                Some(f) => {
+                    let outcome = f.key(key, &self.git);
+                    self.finder_done(outcome);
+                }
+                None => self.key(key),
+            },
             Msg::Git(snap) => {
                 if let Some(why) = &snap.base_error {
                     self.against = Against::Head;
@@ -106,6 +132,16 @@ impl TreeApp {
                 }
                 self.git = *snap;
                 self.rebuild();
+                if let Some(f) = self.finder.as_mut() {
+                    f.rank(&self.git);
+                }
+            }
+            Msg::Files(root, files) => {
+                if root == self.root
+                    && let Some(f) = self.finder.as_mut()
+                {
+                    f.set_files(&root, files, &self.git);
+                }
             }
             Msg::FsChanged(paths) => self.fs_changed(&paths),
             Msg::FollowedCwd(dir) if self.following => self.followed_to(&dir),
@@ -130,6 +166,8 @@ impl TreeApp {
             KeyCode::Char('G') | KeyCode::End => self.sel = self.rows.len().saturating_sub(1),
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('n') => self.show_counts = !self.show_counts,
+            // F12 is what the Lua module types to open Go to File in a tree that is already open.
+            KeyCode::Char('/') | KeyCode::F(12) => self.open_finder(),
             KeyCode::Char('b') => {
                 self.against = match self.against {
                     Against::Head => Against::BaseBranch,
@@ -156,6 +194,32 @@ impl TreeApp {
             KeyCode::Enter => self.activate(),
             _ => {}
         }
+    }
+
+    /// Opens Go to File with an empty query, listing the project's files afresh.
+    fn open_finder(&mut self) {
+        self.finder = Some(Finder::default());
+        self.effects.push(Effect::ListFiles(self.root.clone()));
+    }
+
+    fn finder_done(&mut self, outcome: Outcome) {
+        let (path, open) = match outcome {
+            Outcome::Stay => return,
+            Outcome::Cancel => {
+                self.finder = None;
+                return;
+            }
+            Outcome::Reveal(path) => (path, None),
+            Outcome::Open(path, line) => (path.clone(), Some(Effect::Open(path, line))),
+        };
+        self.finder = None;
+        self.reveal(&path);
+        // The changes view may hide an unchanged file; Go to File never does.
+        if self.changes_only && self.selected_row().is_none_or(|r| r.path != path) {
+            self.changes_only = false;
+            self.reveal(&path);
+        }
+        self.effects.extend(open);
     }
 
     fn refresh_git(&mut self) {
@@ -497,6 +561,10 @@ impl TreeApp {
             lines.push(Line::styled(printable(msg), Style::new().fg(Color::DarkGray)));
         }
         frame.render_widget(Paragraph::new(lines), area);
+        if let Some(f) = self.finder.as_mut() {
+            let body = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
+            f.draw(frame, body, &self.git, self.show_counts);
+        }
     }
 }
 
@@ -506,7 +574,7 @@ fn sort_rows(rows: &mut [Row]) {
 }
 
 /// `+N −M` for a file's line counts, leaving out a side that is zero.
-fn count_spans(c: git::Counts) -> Vec<Span<'static>> {
+pub(crate) fn count_spans(c: git::Counts) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     if c.added > 0 {
         spans.push(Span::styled(format!("+{}", c.added), Style::new().fg(Color::Green)));
@@ -521,7 +589,7 @@ fn count_spans(c: git::Counts) -> Vec<Span<'static>> {
 }
 
 /// VS Code's git decoration colours, in the terminal's 16-colour palette.
-fn style_for(kind: Kind) -> Style {
+pub(crate) fn style_for(kind: Kind) -> Style {
     let s = Style::new();
     match kind {
         Kind::Untracked | Kind::Added | Kind::Renamed => s.fg(Color::Green),
@@ -533,7 +601,7 @@ fn style_for(kind: Kind) -> Style {
 
 /// `s` with control characters and bidirectional overrides replaced by `?`, so a file name
 /// can never send escape sequences to the terminal or reorder what is drawn around it.
-fn printable(s: &str) -> String {
+pub(crate) fn printable(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             c if c.is_control() => '?',

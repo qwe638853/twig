@@ -5,6 +5,7 @@
 --   require("twig").setup{
 --     bin   = "/path/to/twig",   -- the twig binary (setup-rex fills this in)
 --     key   = "cmd+shift+e",     -- open / focus / close the tree; false to unbind
+--     find_key = "cmd+shift+o",  -- Go to File in this tab's tree (opening one if needed); false to unbind
 --     width = 0.25,              -- share of the Rex tab the tree opens at
 --   }
 
@@ -12,6 +13,8 @@ local M = {}
 
 local TERMINAL = "com.superlogical.terminal"
 local TREE = "twig"
+-- What the tree reads as "open Go to File": F12, typed into its terminal.
+local FIND_INPUT = "\27[24~"
 local VIEWER = "twig viewer"
 
 local function blocks()
@@ -76,7 +79,7 @@ function M.setup(opts)
   local bin = opts.bin or "twig"
   local width = opts.width or 0.25
 
-  local function open_tree(focused)
+  local function open_tree(focused, find)
     local win = focused.window_id
     local anchor = terminal_in(win, focused.block_id)
     local cwd = cwd_of(anchor or focused.block_id)
@@ -84,6 +87,7 @@ function M.setup(opts)
     -- Splits & Focus > Autobalance splits, most likely) and overrides the ratio asked
     -- for here, so the tree re-applies its width itself once the layout has settled.
     local command = { bin, "tree", "--width", tostring(width) }
+    if find then command[#command + 1] = "--find" end
     if anchor then
       command[#command + 1] = "--follow"
       command[#command + 1] = anchor
@@ -127,8 +131,30 @@ function M.setup(opts)
     end,
   }
 
+  rex.action{
+    name = "twig_find",
+    title = "twig: Go to File",
+    description = "Fuzzy-find a project file in this tab's tree, opening the tree if needed",
+    keywords = "find file fuzzy open quick goto twig",
+    run = function(ctx)
+      local focused = ctx.block_id and block_info(ctx.block_id)
+      if not focused then error("no focused block", 0) end
+      local existing = tree_in(focused.window_id)
+      if existing then
+        rex.session.focus_block{ block_id = existing }
+        local _, err = rex.block.call(TERMINAL, "write", { block_id = existing, data = FIND_INPUT })
+        if err then error(err, 0) end
+        return { focused = existing }
+      end
+      return open_tree(focused, true)
+    end,
+  }
+
   if opts.key ~= false then
     rex.bind(opts.key or "cmd+shift+e", "twig_tree")
+  end
+  if opts.find_key ~= false then
+    rex.bind(opts.find_key or "cmd+shift+o", "twig_find")
   end
 end
 

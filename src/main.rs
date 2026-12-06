@@ -8,7 +8,7 @@ use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, new_deboun
 use twig::env::Env;
 use twig::tree::{Effect, Msg, TreeApp};
 
-const USAGE: &str = "usage: twig tree [--follow PANE] [--width RATIO] [DIR]\n       twig setup-rex [--remove] [--no-reload]";
+const USAGE: &str = "usage: twig tree [--follow PANE] [--width RATIO] [--find] [DIR]\n       twig setup-rex [--remove] [--no-reload]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,11 +35,13 @@ fn main() -> ExitCode {
     let mut dir = None;
     let mut width = None;
     let mut follow = None;
+    let mut find = false;
     let mut rest = args[1..].iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             // The pane to follow; used from ticket 03 on.
             "--follow" => follow = rest.next().cloned(),
+            "--find" => find = true,
             "--width" => width = rest.next().and_then(|w| w.parse::<f64>().ok()).filter(|w| (0.05..=0.95).contains(w)),
             s if s.starts_with('-') => {
                 eprintln!("twig: unknown option {s}\n{USAGE}");
@@ -52,7 +54,7 @@ fn main() -> ExitCode {
     if let Some(ratio) = width {
         settle_width(ratio);
     }
-    match run_tree(&dir, follow.as_deref()) {
+    match run_tree(&dir, follow.as_deref(), find) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("twig: {e}");
@@ -61,10 +63,13 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_tree(dir: &std::path::Path, follow: Option<&str>) -> std::io::Result<()> {
+fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool) -> std::io::Result<()> {
     let env = Env::from_user();
     let (tx, rx) = mpsc::channel::<Msg>();
     let mut app = TreeApp::new(dir, &env);
+    if find {
+        app = app.finding();
+    }
     // Kept alive for the life of the tree; dropping it stops `rex events`.
     let _follower = match follow {
         Some(block) => {
@@ -128,6 +133,18 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>) -> std::io::Result<()> 
                     Effect::RefreshGit(root, against) => {
                         let _ = git_tx.send((root, against));
                     }
+                    Effect::ListFiles(_) => {
+                        let tx = tx.clone();
+                        let env = env.clone();
+                        let mut none = twig::git::LineCache::default();
+                        thread::spawn(move || {
+                            if let Some(msg) = twig::tree::run_effect(effect, &env, &mut none) {
+                                let _ = tx.send(msg);
+                            }
+                        });
+                    }
+                    // The viewer arrives with ticket 08.
+                    Effect::Open(..) => {}
                     Effect::Watch(root) => {
                         if let Ok(mut current) = watched.lock() {
                             let _ = watcher.watcher().unwatch(&current);
