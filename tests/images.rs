@@ -173,3 +173,43 @@ fn an_image_s_diff_is_still_a_diff() {
     assert_eq!(v.body(), vec!["Diff vs HEAD", "Binary files a/a.png and b/a.png differ"]);
     assert_eq!(v.graphics(), "", "no image over the diff");
 }
+
+#[test]
+fn only_known_raster_formats_are_handed_to_a_converter() {
+    use twig::image::sniff;
+    assert_eq!(sniff(b"\xff\xd8\xff\xe0rest"), Some("jpeg"));
+    assert_eq!(sniff(b"GIF89a..."), Some("gif"));
+    assert_eq!(sniff(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+    assert_eq!(sniff(b"\0\0\0\x18ftypheic"), Some("heic"));
+    assert_eq!(sniff(b"<svg xmlns=..."), None);
+    assert_eq!(sniff(b"push graphic-context"), None, "MVG");
+    assert_eq!(sniff(b"%!PS-Adobe"), None);
+}
+
+#[test]
+fn a_file_dressed_up_as_an_image_never_reaches_the_converter() {
+    let dir = Repo::plain();
+    dir.write("trap.jpg", "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"file:///etc/passwd\"/></svg>");
+
+    let got = twig::image::convert_to_png(&dir.join("trap.jpg"));
+
+    assert_eq!(got, Err("not an image format twig converts".into()));
+}
+
+#[test]
+fn a_fifo_named_like_an_image_is_refused_without_blocking() {
+    let dir = Repo::plain();
+    let fifo = dir.join("pipe.png");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success());
+
+    assert_eq!(twig::image::read_capped(&fifo).err(), Some("not a regular file".to_string()));
+    let mut v = Viewer::new(80, 10);
+    v.open(&fifo);
+    assert_eq!(v.body(), vec!["can't render this image: not a regular file — press O to open"]);
+    dir.write("notes", "");
+    let text_fifo = dir.join("notes.txt");
+    assert!(std::process::Command::new("mkfifo").arg(&text_fifo).status().unwrap().success());
+    v.open(&text_fifo);
+    assert_eq!(v.body(), vec!["can't show notes.txt: not a regular file"], "a text-named FIFO doesn't hang the viewer either");
+}

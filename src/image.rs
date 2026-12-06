@@ -29,8 +29,51 @@ pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     Some((w, h))
 }
 
-/// Converts with `sips` on macOS, else ImageMagick (`magick`, then `convert`).
+/// The raster formats twig converts, by their first bytes, as ImageMagick's decoder name.
+/// Anything else (SVG, MVG, PostScript, text...) is refused before a converter sees it.
+pub fn sniff(head: &[u8]) -> Option<&'static str> {
+    let at = |i: usize, sig: &[u8]| head.get(i..i + sig.len()) == Some(sig);
+    match () {
+        _ if at(0, b"\xff\xd8\xff") => Some("jpeg"),
+        _ if at(0, b"GIF87a") || at(0, b"GIF89a") => Some("gif"),
+        _ if at(0, b"RIFF") && at(8, b"WEBP") => Some("webp"),
+        _ if at(0, b"BM") => Some("bmp"),
+        _ if at(0, b"II*\0") || at(0, b"MM\0*") => Some("tiff"),
+        _ if at(0, b"\0\0\x01\0") => Some("ico"),
+        _ if at(4, b"ftyp") && (at(8, b"heic") || at(8, b"heix") || at(8, b"mif1") || at(8, b"msf1")) => Some("heic"),
+        _ => None,
+    }
+}
+
+/// Opens `path` for reading only if it is a regular file. `O_NONBLOCK`, so that opening a
+/// FIFO (which would wait for a writer forever) returns at once and is then refused.
+pub fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    Ok(file)
+}
+
+/// Reads at most `MAX_IMAGE` bytes of a regular file, opened once, so a file that grows or
+/// a FIFO can't get past the limit.
+pub fn read_capped(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let file = open_regular(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_IMAGE + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_IMAGE {
+        return Err(format!("over {} MB, too big to draw here", MAX_IMAGE / (1024 * 1024)));
+    }
+    Ok(bytes)
+}
+
+/// Converts with `sips` on macOS, else ImageMagick (`magick`, then `convert`), only formats
+/// `sniff` recognises, and never accepting more than `MAX_IMAGE` bytes of PNG back.
 pub fn convert_to_png(path: &Path) -> Result<Vec<u8>, String> {
+    let head = read_capped(path)?;
+    let Some(coder) = sniff(&head) else { return Err("not an image format twig converts".into()) };
     if cfg!(target_os = "macos") && crate::actions::on_path("sips") {
         let out = std::env::temp_dir().join(format!("twig-{}-{}.png", std::process::id(), nanos()));
         let ok = Command::new("sips")
@@ -43,10 +86,11 @@ pub fn convert_to_png(path: &Path) -> Result<Vec<u8>, String> {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
-        let png = std::fs::read(&out);
+        let png = read_capped(&out);
         let _ = std::fs::remove_file(&out);
         return match png {
-            Ok(png) if ok => Ok(png),
+            Ok(png) if ok && png_size(&png).is_some() => Ok(png),
+            Err(why) if ok => Err(why),
             _ => Err("sips couldn't convert it".into()),
         };
     }
@@ -54,13 +98,14 @@ pub fn convert_to_png(path: &Path) -> Result<Vec<u8>, String> {
         if !crate::actions::on_path(tool) {
             continue;
         }
-        // `[0]`: the first frame of an animation. The path is absolute, so it can't be read
-        // as one of ImageMagick's `format:` prefixes.
-        let mut input = path.as_os_str().to_owned();
+        // The decoder is named explicitly, so ImageMagick can't pick another one from the
+        // contents; `[0]` is the first frame of an animation.
+        let mut input = std::ffi::OsString::from(format!("{coder}:"));
+        input.push(path.as_os_str());
         input.push("[0]");
         let out = Command::new(tool).arg(input).arg("png:-").stdin(Stdio::null()).stderr(Stdio::null()).output();
         return match out {
-            Ok(o) if o.status.success() && png_size(&o.stdout).is_some() => Ok(o.stdout),
+            Ok(o) if o.status.success() && o.stdout.len() as u64 <= MAX_IMAGE && png_size(&o.stdout).is_some() => Ok(o.stdout),
             _ => Err(format!("{tool} couldn't convert it")),
         };
     }

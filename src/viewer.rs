@@ -130,7 +130,7 @@ fn read_body(path: &Path, convert: crate::image::Converter) -> Body {
     if crate::image::is_image(path) {
         return read_image(path, convert);
     }
-    let file = match std::fs::File::open(path) {
+    let file = match crate::image::open_regular(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Body::Unreadable("deleted".into()),
         Err(e) => return Body::Unreadable(e.to_string()),
@@ -158,21 +158,16 @@ fn read_body(path: &Path, convert: crate::image::Converter) -> Body {
 }
 
 fn read_image(path: &Path, convert: crate::image::Converter) -> Body {
-    let size = match std::fs::metadata(path) {
-        Ok(m) => m.len(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Body::Unreadable("deleted".into()),
-        Err(e) => return Body::Unreadable(e.to_string()),
-    };
-    if size > crate::image::MAX_IMAGE {
-        return Body::NoImage(format!("{} is too big to draw here", human_size(size)));
+    if !path.exists() {
+        return Body::Unreadable("deleted".into());
     }
-    let png = match std::fs::read(path) {
+    let png = match crate::image::read_capped(path) {
         Ok(bytes) if crate::image::png_size(&bytes).is_some() => bytes,
         Ok(_) => match convert(path) {
             Ok(png) => png,
             Err(why) => return Body::NoImage(why),
         },
-        Err(e) => return Body::Unreadable(e.to_string()),
+        Err(why) => return Body::NoImage(why),
     };
     match crate::image::png_size(&png) {
         Some((w, h)) => Body::Image { png, w, h },
