@@ -883,7 +883,11 @@ impl ViewerApp {
         let mut spans = Vec::new();
         let mut x = 0u16;
         for (i, tab) in self.tabs.iter().enumerate() {
-            let label = format!(" {} ", printable(&tab.name()));
+            let label = if self.env.icons {
+                format!(" {} {} ", crate::icons::file(&tab.name()).0, printable(&tab.name()))
+            } else {
+                format!(" {} ", printable(&tab.name()))
+            };
             let style = if i == self.active {
                 Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
             } else {

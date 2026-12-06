@@ -729,6 +729,11 @@ impl TreeApp {
                 (false, _) => "  ",
             };
             let prefix = format!("{}{chevron}", "│ ".repeat(row.depth));
+            let icon = self.env.icons.then(|| {
+                let (glyph, colour) =
+                    if row.is_dir { crate::icons::folder(self.is_open(&row.path)) } else { crate::icons::file(&row.name) };
+                Span::styled(format!("{glyph} "), Style::new().fg(colour))
+            });
             let (style, mark) = match (self.git.files.get(&row.path), self.git.dirs.get(&row.path)) {
                 (Some(s), _) => (style_for(s.kind), s.kind.letter()),
                 (None, Some(&kind)) if row.is_dir => (style_for(kind).remove_modifier(Modifier::CROSSED_OUT), '●'),
@@ -739,7 +744,7 @@ impl TreeApp {
                 Some(c) if self.show_counts && !row.is_dir => count_spans(*c),
                 _ => Vec::new(),
             };
-            let name_width = Span::raw(&prefix).width() + Span::raw(&row.name).width();
+            let name_width = Span::raw(&prefix).width() + icon.as_ref().map_or(0, Span::width) + Span::raw(&row.name).width();
             let counts_width: usize = counts.iter().map(Span::width).sum::<usize>() + 1;
             // Counts never squeeze the name: they need a space on either side of them to show.
             if counts.is_empty() || name_width + 1 + counts_width + 1 > width {
@@ -751,6 +756,7 @@ impl TreeApp {
             let pad = " ".repeat(width.saturating_sub(used));
             let mut spans = vec![
                 Span::styled(prefix, Style::new().fg(Color::DarkGray)),
+                icon.unwrap_or_default(),
                 Span::styled(row.name.clone(), style),
                 Span::raw(pad),
             ];
@@ -769,7 +775,7 @@ impl TreeApp {
         frame.render_widget(Paragraph::new(lines), area);
         if let Some(f) = self.finder.as_mut() {
             let body = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
-            f.draw(frame, body, &self.git, self.show_counts);
+            f.draw(frame, body, &self.git, self.show_counts, self.env.icons);
         }
         if self.help {
             draw_help(frame, &self.keymap);

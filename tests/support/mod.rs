@@ -673,3 +673,23 @@ impl Tree {
         Self::build(TreeApp::new(dir, &isolated_env()).with_state_file(state.to_path_buf()), 40, 20)
     }
 }
+
+impl Tree {
+    /// A tree with Nerd Font icons on, as a user's default environment has them.
+    pub fn open_with_icons(dir: &Path) -> Self {
+        let mut env = isolated_env();
+        env.icons = true;
+        Self::build(TreeApp::new(dir, &env), 40, 20)
+    }
+}
+
+impl Viewer {
+    pub fn with_icons(width: u16, height: u16) -> Self {
+        let mut env = isolated_env();
+        env.icons = true;
+        let app = twig::viewer::ViewerApp::new(&env).with_converter(twig::image::no_converter);
+        let mut v = Viewer { app, terminal: Terminal::new(TestBackend::new(width, height)).unwrap(), effects: Vec::new(), graphics: Vec::new() };
+        v.screen();
+        v
+    }
+}

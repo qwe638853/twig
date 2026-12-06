@@ -200,7 +200,7 @@ impl Finder {
         false
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, git: &Snapshot, show_counts: bool) {
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, git: &Snapshot, show_counts: bool, icons: bool) {
         frame.render_widget(Clear, area);
         let width = area.width as usize;
         let prompt = format!("/ {}", printable(&self.query));
@@ -224,7 +224,7 @@ impl Finder {
                     let mut hits = Vec::new();
                     pattern.indices(Utf32Str::new(&f.rel, &mut buf), &mut self.matcher, &mut hits);
                     hits.sort_unstable();
-                    let mut line = result_line(f, &hits, git, show_counts, width);
+                    let mut line = result_line(f, &hits, git, show_counts, icons, width);
                     if row == self.sel {
                         line = line.style(Style::new().add_modifier(Modifier::REVERSED));
                     }
@@ -240,7 +240,7 @@ impl Finder {
 
 /// One result: the relative path (folders dim, the name in the tree's colour, matched
 /// characters bold and underlined), then the tree's line counts and status letter.
-fn result_line(f: &File, hits: &[u32], git: &Snapshot, show_counts: bool, width: usize) -> Line<'static> {
+fn result_line(f: &File, hits: &[u32], git: &Snapshot, show_counts: bool, icons: bool, width: usize) -> Line<'static> {
     let status = git.files.get(&f.path);
     let name_style = status.map_or(Style::new(), |s| style_for(s.kind));
     let mark = status.map_or(' ', |s| s.kind.letter());
@@ -252,7 +252,12 @@ fn result_line(f: &File, hits: &[u32], git: &Snapshot, show_counts: bool, width:
     let name_start = rel.iter().rposition(|&c| c == '/').map_or(0, |i| i + 1);
     let counts_width: usize = counts.iter().map(Span::width).sum();
     // Room for the path, then a space, the counts and a space, then the letter.
-    let room = width.saturating_sub(2);
+    let icon = icons.then(|| {
+        let name: String = rel[name_start..].iter().collect();
+        let (glyph, colour) = crate::icons::file(&name);
+        Span::styled(format!("{glyph} "), Style::new().fg(colour))
+    });
+    let room = width.saturating_sub(2 + icon.as_ref().map_or(0, Span::width));
     if counts_width > 0 && rel.len() + 1 + counts_width + 1 > room {
         counts.clear();
     }
@@ -261,6 +266,7 @@ fn result_line(f: &File, hits: &[u32], git: &Snapshot, show_counts: bool, width:
     // Cut a long path from the left, keeping the file name.
     let skip = rel.len().saturating_sub(fits.max(1));
     let mut spans = vec![Span::raw(" ")];
+    spans.extend(icon);
     if skip > 0 {
         spans.push(Span::styled("…", Style::new().fg(Color::DarkGray)));
     }

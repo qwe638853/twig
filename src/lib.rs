@@ -5,6 +5,7 @@ pub mod env;
 pub mod finder;
 pub mod git;
 pub mod highlight;
+pub mod icons;
 pub mod image;
 pub mod input;
 pub mod keys;

@@ -9,6 +9,7 @@
 --     width = 0.25,              -- share of the Rex tab the tree first opens at (later: as you left it)
 --     wider_key = "ctrl+cmd+right", narrower_key = "ctrl+cmd+left",  -- resize the tree; false to unbind
 --     step = 0.05, min_width = 0.10, max_width = 0.60,
+--     icons = true,              -- Nerd Font file icons; false if your font has none
 --     theme = nil,               -- a syntect theme for the viewer, e.g. "Solarized (dark)"; nil follows Rex's light/dark appearance
 --   }
 
@@ -91,6 +92,7 @@ function M.setup(opts)
     -- for here, so the tree re-applies its width itself once the layout has settled.
     local command = { bin, "tree", "--width", tostring(width) }
     if find then command[#command + 1] = "--find" end
+    if opts.icons == false then command[#command + 1] = "--no-icons" end
     if opts.theme then
       command[#command + 1] = "--theme"
       command[#command + 1] = opts.theme

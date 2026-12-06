@@ -148,6 +148,7 @@ local res, err
 local function command(...)
   local c = { a.bin, "view", ... }
   if a.theme ~= "" then c[#c + 1] = "--theme"; c[#c + 1] = a.theme end
+  if not a.icons then c[#c + 1] = "--no-icons" end
   return c
 end
 if a.terminal ~= "" then
@@ -165,6 +166,8 @@ pub struct ViewerLink<'a> {
     pub terminal: Option<&'a str>,
     /// A theme for a viewer this opens (`twig tree --theme`).
     pub theme: Option<&'a str>,
+    /// Whether a viewer this opens shows icons.
+    pub icons: bool,
 }
 
 /// Shows `path` in this Rex tab's viewer, opening the viewer first if there is none. Returns
@@ -177,7 +180,7 @@ pub fn open_in_viewer(link: &ViewerLink, req: &crate::protocol::Request, focus: 
     let cwd = path.parent().unwrap_or(path);
     let args = serde_json::json!({
         "tree": link.tree, "terminal": link.terminal.unwrap_or(""), "label": VIEWER_LABEL, "ratio": VIEWER_RATIO,
-        "focus": focus, "bin": bin.to_string_lossy(), "cwd": cwd.to_string_lossy(), "theme": link.theme.unwrap_or(""),
+        "focus": focus, "bin": bin.to_string_lossy(), "cwd": cwd.to_string_lossy(), "theme": link.theme.unwrap_or(""), "icons": link.icons,
     });
     let out = Command::new("rex")
         .args(["do", "--json", "-e", FIND_OR_OPEN_VIEWER, "--args"])

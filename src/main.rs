@@ -8,7 +8,7 @@ use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, new_deboun
 use twig::env::Env;
 use twig::tree::{Effect, Msg, TreeApp};
 
-const USAGE: &str = "usage: twig tree [--follow PANE] [--width RATIO] [--find] [--theme NAME] [DIR]\n       twig view [--height RATIO] [--theme NAME]\n       twig keys > ~/.config/twig/keys.conf\n       twig setup-rex [--remove] [--no-reload]";
+const USAGE: &str = "usage: twig tree [--follow PANE] [--width RATIO] [--find] [--theme NAME] [--no-icons] [DIR]\n       twig view [--height RATIO] [--theme NAME] [--no-icons]\n       twig keys > ~/.config/twig/keys.conf\n       twig setup-rex [--remove] [--no-reload]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,6 +44,7 @@ fn main() -> ExitCode {
     let mut follow = None;
     let mut find = false;
     let mut theme = None;
+    let mut icons = true;
     let mut rest = args[1..].iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -51,6 +52,7 @@ fn main() -> ExitCode {
             "--follow" => follow = rest.next().cloned(),
             "--find" => find = true,
             "--theme" => theme = rest.next().cloned(),
+            "--no-icons" => icons = false,
             "--width" => width = rest.next().and_then(|w| w.parse::<f64>().ok()).filter(|w| (0.05..=0.95).contains(w)),
             s if s.starts_with('-') => {
                 eprintln!("twig: unknown option {s}\n{USAGE}");
@@ -65,7 +67,7 @@ fn main() -> ExitCode {
     if let Some(ratio) = saved.or(width) {
         settle_split("horizontal", ratio);
     }
-    match run_tree(&dir, follow.as_deref(), find, theme) {
+    match run_tree(&dir, follow.as_deref(), find, theme, icons) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("twig: {e}");
@@ -80,8 +82,9 @@ enum ViewerJob {
     Baseline(Option<twig::protocol::BaseRef>),
 }
 
-fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Option<String>) -> std::io::Result<()> {
-    let env = Env::from_user();
+fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Option<String>, icons: bool) -> std::io::Result<()> {
+    let mut env = Env::from_user();
+    env.icons &= icons;
     let (tx, rx) = mpsc::channel::<Msg>();
     let mut app = TreeApp::new(dir, &env);
     if let Some(path) = twig::state::path() {
@@ -156,7 +159,7 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
     let tree_block = std::env::var("REX_BLOCK").unwrap_or_default();
     let terminal = follow.map(str::to_string);
     thread::spawn(move || {
-        let link = twig::rex::ViewerLink { tree: &tree_block, terminal: terminal.as_deref(), theme: theme.as_deref() };
+        let link = twig::rex::ViewerLink { tree: &tree_block, terminal: terminal.as_deref(), theme: theme.as_deref(), icons };
         let mut base = None;
         // The viewer last reached; baseline updates go only there and never open one.
         let mut socket: Option<PathBuf> = None;
@@ -392,10 +395,12 @@ fn settle_split(direction: &'static str, ratio: f64) {
 fn view(args: &[String]) -> ExitCode {
     let mut height = None;
     let mut theme = None;
+    let mut icons = true;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--theme" => theme = rest.next().cloned(),
+            "--no-icons" => icons = false,
             "--height" => height = rest.next().and_then(|h| h.parse::<f64>().ok()).filter(|h| (0.05..=0.95).contains(h)),
             s => {
                 eprintln!("twig: unexpected {s}\n{USAGE}");
@@ -406,7 +411,7 @@ fn view(args: &[String]) -> ExitCode {
     if let Some(ratio) = height {
         settle_split("vertical", ratio);
     }
-    match run_viewer(theme) {
+    match run_viewer(theme, icons) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("twig: {e}");
@@ -415,11 +420,13 @@ fn view(args: &[String]) -> ExitCode {
     }
 }
 
-fn run_viewer(theme: Option<String>) -> std::io::Result<()> {
+fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
     use twig::viewer::{Effect, Msg, ViewerApp};
     let me = std::env::var("REX_BLOCK").unwrap_or_default();
     let (tx, rx) = mpsc::channel::<Msg>();
-    let mut app = ViewerApp::new(&Env::from_user()).with_theme(theme);
+    let mut env = Env::from_user();
+    env.icons &= icons;
+    let mut app = ViewerApp::new(&env).with_theme(theme);
     let _keys_watch = watch_keys_conf(tx.clone(), Msg::KeysConf);
 
     // Requests from trees, through the socket named after this pane.
