@@ -99,3 +99,20 @@ impl FileHighlight {
         &self.syntax.name
     }
 }
+
+/// The runs of every line of a code block in language `lang` (a fence tag such as `rust` or
+/// `py`); `None` for an unknown or missing language.
+pub fn highlight_block(lang: &str, lines: &[String], scheme: Scheme, custom: Option<&str>) -> Option<Vec<Vec<Run>>> {
+    if lang.is_empty() {
+        return None;
+    }
+    let syntax = assets().syntaxes.find_syntax_by_token(lang)?;
+    let theme = theme(scheme, custom);
+    let state = HighlightState::new(&Highlighter::new(theme), ScopeStack::new());
+    let mut h = FileHighlight { syntax, theme, parse: ParseState::new(syntax), state, done: Vec::new() };
+    if !lines.is_empty() {
+        h.line(lines, lines.len() - 1);
+    }
+    Some(h.done)
+}
+

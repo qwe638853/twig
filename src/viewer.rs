@@ -68,13 +68,24 @@ struct Tab {
     diff: Option<Result<Vec<String>, String>>,
     /// The scroll position of whichever of contents and diff isn't shown.
     other_scroll: usize,
+    /// Whether a Markdown file is shown rendered (`m`), and its rendering for a width:
+    /// the drawn lines and their plain text, for search.
+    markdown: bool,
+    rendered: Option<(usize, Vec<crate::markdown::StyledLine>, Vec<String>)>,
+    /// The scroll position of whichever of rendering and source isn't shown.
+    other_md_scroll: usize,
 }
 
 impl Tab {
     fn load(path: PathBuf) -> Self {
+        let body = read_body(&path);
+        let markdown = is_markdown(&path) && matches!(body, Body::Text { truncated: false, .. });
         Tab {
-            body: read_body(&path),
+            body,
             path,
+            markdown,
+            rendered: None,
+            other_md_scroll: 0,
             marks: Vec::new(),
             highlight: None,
             scroll: 0,
@@ -95,10 +106,11 @@ impl Tab {
 
     /// How many lines there are to scroll through in what is shown.
     fn line_count(&self) -> usize {
-        match (&self.diff, self.diff_mode) {
-            (Some(Ok(lines)), true) => lines.len(),
-            (_, true) => 0,
-            (_, false) => self.content_len(),
+        match (&self.diff, self.diff_mode, &self.rendered) {
+            (Some(Ok(lines)), true, _) => lines.len(),
+            (_, true, _) => 0,
+            (_, false, Some((_, lines, _))) if self.markdown => lines.len(),
+            (_, false, _) => self.content_len(),
         }
     }
 
@@ -133,6 +145,10 @@ fn read_body(path: &Path) -> Body {
         lines.pop();
     }
     Body::Text { lines, truncated }
+}
+
+fn is_markdown(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
 }
 
 /// `size` in bytes as people say it: `812 B`, `14.2 KB`, `3.0 MB`.
@@ -222,7 +238,9 @@ impl ViewerApp {
             Msg::Scheme(scheme) if scheme != self.scheme => {
                 self.scheme = scheme;
                 for tab in &mut self.tabs {
-                    tab.highlight = None; // highlighted again with the new theme when drawn
+                    // Highlighted and rendered again with the new theme when drawn.
+                    tab.highlight = None;
+                    tab.rendered = None;
                 }
             }
             Msg::Scheme(_) => {}
@@ -293,6 +311,32 @@ impl ViewerApp {
         self.height.saturating_sub(usize::from(diff))
     }
 
+    /// Switches a Markdown file between its rendering and its source.
+    fn toggle_markdown(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        if !is_markdown(&tab.path) || tab.diff_mode || !matches!(tab.body, Body::Text { truncated: false, .. }) {
+            return;
+        }
+        tab.markdown = !tab.markdown;
+        std::mem::swap(&mut tab.scroll, &mut tab.other_md_scroll);
+        self.hit = None;
+        self.clamp();
+    }
+
+    /// Renders the active Markdown file for the current width, if it is shown rendered and
+    /// isn't already.
+    fn ensure_rendered(&mut self) {
+        let (width, scheme, theme) = (self.width, self.scheme, self.theme.clone());
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        if !tab.markdown || tab.diff_mode || width == 0 || tab.rendered.as_ref().is_some_and(|r| r.0 == width) {
+            return;
+        }
+        let Body::Text { lines, .. } = &tab.body else { return };
+        let drawn = crate::markdown::render(&lines.join("\n"), width, scheme, theme.as_deref());
+        let plain = drawn.iter().map(crate::markdown::plain).collect();
+        tab.rendered = Some((width, drawn, plain));
+    }
+
     /// Switches the active viewer tab between its contents and its diff.
     fn toggle_diff(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
@@ -335,6 +379,8 @@ impl ViewerApp {
             let tab = &mut self.tabs[i];
             tab.body = read_body(&tab.path);
             tab.highlight = None;
+            tab.rendered = None;
+            tab.markdown &= matches!(tab.body, Body::Text { truncated: false, .. });
             tab.scroll = tab.scroll.min(tab.line_count().saturating_sub(height));
             self.remeasure(i);
         }
@@ -370,6 +416,7 @@ impl ViewerApp {
             }
             KeyCode::Char('x') => self.close_tab(),
             KeyCode::Char('d') => self.toggle_diff(),
+            KeyCode::Char('m') => self.toggle_markdown(),
             KeyCode::Char('/') => self.prompt = Some(String::new()),
             KeyCode::Char('n') => self.find_next(true),
             KeyCode::Char('N') => self.find_next(false),
@@ -421,6 +468,11 @@ impl ViewerApp {
     fn current_line(&self) -> usize {
         let Some(tab) = self.tabs.get(self.active) else { return 1 };
         let on_screen = |i: &usize| (tab.scroll..tab.scroll + self.height.max(1)).contains(i);
+        if tab.markdown && !tab.diff_mode {
+            // Rendered lines don't map to the source's; go to the same share of the file.
+            let shown = tab.line_count().max(1);
+            return tab.scroll * tab.content_len() / shown + 1;
+        }
         let at = if tab.diff_mode { None } else { self.hit.filter(on_screen).or(tab.mark.filter(on_screen)) };
         at.unwrap_or(tab.scroll) + 1
     }
@@ -428,9 +480,10 @@ impl ViewerApp {
     /// What is shown in the active viewer tab, line by line: its contents or its diff.
     fn shown(&self) -> &[String] {
         let Some(tab) = self.tabs.get(self.active) else { return &[] };
-        match (&tab.body, &tab.diff, tab.diff_mode) {
-            (_, Some(Ok(diff)), true) => diff,
-            (Body::Text { lines, .. }, _, false) => lines,
+        match (&tab.body, &tab.diff, tab.diff_mode, &tab.rendered) {
+            (_, Some(Ok(diff)), true, _) => diff,
+            (_, _, false, Some((_, _, plain))) if tab.markdown => plain,
+            (Body::Text { lines, .. }, _, false, _) => lines,
             _ => &[],
         }
     }
@@ -502,6 +555,7 @@ impl ViewerApp {
 
     /// Keeps the active viewer tab from scrolling past its last screenful.
     fn clamp(&mut self) {
+        self.ensure_rendered();
         let max = self.max_scroll();
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.scroll = tab.scroll.min(max);
@@ -514,7 +568,7 @@ impl ViewerApp {
         let Some(tab) = self.tabs.get(self.active) else { return 0 };
         let height = self.height_for(tab.diff_mode);
         let count = tab.line_count();
-        if !self.wrap || tab.diff_mode || self.width == 0 {
+        if !self.wrap || tab.diff_mode || (tab.markdown && tab.rendered.is_some()) || self.width == 0 {
             return count.saturating_sub(height);
         }
         let room = text_room(self.width, count);
@@ -568,6 +622,7 @@ impl ViewerApp {
         // Known even with nothing to scroll, so the first file opened at a line lands right.
         self.height = (area.height as usize).saturating_sub(1);
         let (scheme, theme, base_name, wrap) = (self.scheme, self.theme.clone(), self.base_name(), self.wrap);
+        self.ensure_rendered();
         let query = self.search.clone();
         let hit = self.hit;
         if footer.is_some() || self.tabs.get(self.active).is_some_and(|t| matches!(t.body, Body::Text { truncated: true, .. }) && !t.diff_mode) {
@@ -594,6 +649,22 @@ impl ViewerApp {
                 }
                 Some(Err(why)) => lines.push(Line::styled(format!("can't diff {}: {}", printable(&tab.name()), printable(why)), dim)),
                 None => {}
+            }
+            if let Some(f) = footer {
+                lines.resize(area.height.saturating_sub(1) as usize, Line::default());
+                lines.push(f);
+            }
+            frame.render_widget(Paragraph::new(lines), area);
+            return;
+        }
+        if let (true, Some((_, drawn, plain))) = (tab.markdown, &tab.rendered) {
+            for (i, line) in drawn.iter().enumerate().skip(tab.scroll).take(self.height) {
+                let mut cells: Vec<(Style, char)> = line.iter().flat_map(|(st, s)| s.chars().map(move |c| (*st, c))).collect();
+                if let Some(q) = &query {
+                    overlay_hits(&mut cells, &find_in(&plain[i], q), hit == Some(i));
+                }
+                cells.truncate(width);
+                lines.push(Line::from(group(&cells)));
             }
             if let Some(f) = footer {
                 lines.resize(area.height.saturating_sub(1) as usize, Line::default());
