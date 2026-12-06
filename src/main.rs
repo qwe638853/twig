@@ -8,12 +8,13 @@ use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, new_deboun
 use twig::env::Env;
 use twig::tree::{Effect, Msg, TreeApp};
 
-const USAGE: &str = "usage: twig tree [DIR]";
+const USAGE: &str = "usage: twig tree [--follow PANE] [--width RATIO] [DIR]\n       twig setup-rex [--remove] [--no-reload]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("tree") => {}
+        Some("setup-rex") => return setup_rex(&args[1..]),
         Some("-h" | "--help") => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -31,7 +32,27 @@ fn main() -> ExitCode {
         eprintln!("twig needs Rex: run it in a Rex terminal (https://www.superlogical.com/rex)");
         return ExitCode::FAILURE;
     }
-    let dir = args.get(1).map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
+    let mut dir = None;
+    let mut width = None;
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            // The pane to follow; used from ticket 03 on.
+            "--follow" => {
+                rest.next();
+            }
+            "--width" => width = rest.next().and_then(|w| w.parse::<f64>().ok()).filter(|w| (0.05..=0.95).contains(w)),
+            s if s.starts_with('-') => {
+                eprintln!("twig: unknown option {s}\n{USAGE}");
+                return ExitCode::FAILURE;
+            }
+            s => dir = Some(PathBuf::from(s)),
+        }
+    }
+    let dir = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
+    if let Some(ratio) = width {
+        settle_width(ratio);
+    }
     match run_tree(&dir) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -113,4 +134,79 @@ fn run_tree(dir: &std::path::Path) -> std::io::Result<()> {
     })();
     ratatui::restore();
     result
+}
+
+fn setup_rex(args: &[String]) -> ExitCode {
+    let reload = !args.iter().any(|a| a == "--no-reload");
+    let Some(init) = twig::setup::init_path() else {
+        eprintln!("twig: can't find the Rex config directory; set REX_CONFIG");
+        return ExitCode::FAILURE;
+    };
+    let bin = match std::env::current_exe().and_then(|p| p.canonicalize()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("twig: can't find my own path: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let remove = args.iter().any(|a| a == "--remove");
+    let done = if remove { twig::setup::uninstall(&init) } else { twig::setup::install(&init, &bin) };
+    if let Err(e) = done {
+        eprintln!("twig: {}: {e}", init.display());
+        return ExitCode::FAILURE;
+    }
+    println!("twig: {} {}", if remove { "removed from" } else { "installed into" }, init.display());
+    if reload {
+        match std::process::Command::new("rex").args(["config", "reload"]).status() {
+            Ok(s) if s.success() && remove => println!("twig: Rex reloaded."),
+            Ok(s) if s.success() => println!("twig: Rex reloaded. Press Cmd+Shift+E to open the tree."),
+            _ => println!("twig: run `rex config reload` to load it."),
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Reads, and when it differs from `r`, sets the share of the tab taken by the tree in pane `b`.
+const SET_WIDTH: &str = r#"
+local me, want = rex.args.b, rex.args.r
+local function first(n) if n.block_id then return n.block_id end return first(n.split.before) end
+local function find(n)
+  if not n or not n.split then return nil end
+  local s = n.split
+  if s.direction == "horizontal" and s.before.block_id == me then return s end
+  return find(s.before) or find(s.after)
+end
+for _, w in ipairs(rex.session.view{}.windows or {}) do
+  for _, l in ipairs(w.layers or {}) do
+    local s = find(l.layout)
+    if s then
+      if math.abs((s.ratio or 0) - want) > 0.01 then
+        rex.session.resize_pane{ direction = "horizontal", before_block_id = me,
+                                 after_block_id = first(s.after), ratio = want }
+      end
+      return { ratio = s.ratio }
+    end
+  end
+end
+"#;
+
+/// The Rex Mac app evens out a tab's splits when a pane opens, overriding the ratio the tree
+/// was created with: the server keeps 0.25 in a session no app is viewing, but in a viewed tab
+/// the split reads 0.5 within ~20 ms, for `rex split --ratio` too. The likely cause is the app's
+/// "Autobalance splits" setting, which keeps only dividers dragged by hand (not yet verified).
+/// A resize sent after the balancing sticks, so re-apply the width a few times while it settles.
+fn settle_width(ratio: f64) {
+    let Some(me) = std::env::var_os("REX_BLOCK") else { return };
+    thread::spawn(move || {
+        for wait in [300, 700, 1000] {
+            thread::sleep(Duration::from_millis(wait));
+            let _ = std::process::Command::new("rex")
+                .args(["do", "-e", SET_WIDTH])
+                .arg(format!("b={}", me.to_string_lossy()))
+                .arg(format!("r={ratio}"))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    });
 }

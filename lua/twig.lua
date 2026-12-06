@@ -1,0 +1,135 @@
+-- twig: a lightweight project tree for Rex.
+-- Written by `twig setup-rex`; it is overwritten on every run, so configure
+-- twig through the setup{} call in init.lua instead of editing this file.
+--
+--   require("twig").setup{
+--     bin   = "/path/to/twig",   -- the twig binary (setup-rex fills this in)
+--     key   = "cmd+shift+e",     -- open / focus / close the tree; false to unbind
+--     width = 0.25,              -- share of the Rex tab the tree opens at
+--   }
+
+local M = {}
+
+local TERMINAL = "com.superlogical.terminal"
+local TREE = "twig"
+local VIEWER = "twig viewer"
+
+local function blocks()
+  local res = rex.session.list_blocks{}
+  return res and res.blocks or {}
+end
+
+local function block_info(block_id)
+  for _, b in ipairs(blocks()) do
+    if b.block_id == block_id then return b end
+  end
+end
+
+-- The terminal the tree follows: the focused block if it is a plain terminal,
+-- otherwise the first plain terminal in the same Rex tab.
+local function terminal_in(window_id, preferred)
+  local fallback
+  for _, b in ipairs(blocks()) do
+    if b.window_id == window_id and b.placement == "placed"
+       and b.label ~= TREE and b.label ~= VIEWER
+       and b.creator_name == TERMINAL then
+      if b.block_id == preferred then return b.block_id end
+      fallback = fallback or b.block_id
+    end
+  end
+  return fallback
+end
+
+local function tree_in(window_id)
+  for _, b in ipairs(blocks()) do
+    if b.window_id == window_id and b.label == TREE and b.placement == "placed" then
+      return b.block_id
+    end
+  end
+end
+
+-- The root of the tab's tiled layout, so a split before it spans the tab's full height.
+local function layout_root(window_id, fallback)
+  local view = rex.session.view{}
+  for _, w in ipairs(view and view.windows or {}) do
+    if w.window_id == window_id then
+      for _, layer in ipairs(w.layers or {}) do
+        if layer.kind == "tiled" and layer.layout then
+          local l = layer.layout
+          return (l.split and l.split.split_id) or l.block_id or fallback
+        end
+      end
+    end
+  end
+  return fallback
+end
+
+local function cwd_of(block_id)
+  local p = rex.block.call(TERMINAL, "process", { block_id = block_id })
+  if p and p.foreground and p.foreground.cwd then return p.foreground.cwd end
+  if p and p.ancestors and p.ancestors[1] then return p.ancestors[1].cwd end
+  return os.getenv("HOME")
+end
+
+function M.setup(opts)
+  opts = opts or {}
+  local bin = opts.bin or "twig"
+  local width = opts.width or 0.25
+
+  local function open_tree(focused)
+    local win = focused.window_id
+    local anchor = terminal_in(win, focused.block_id)
+    local cwd = cwd_of(anchor or focused.block_id)
+    -- The Mac app evens out a tab's splits when a pane opens (Settings > Interface >
+    -- Splits & Focus > Autobalance splits, most likely) and overrides the ratio asked
+    -- for here, so the tree re-applies its width itself once the layout has settled.
+    local command = { bin, "tree", "--width", tostring(width) }
+    if anchor then
+      command[#command + 1] = "--follow"
+      command[#command + 1] = anchor
+    end
+    command[#command + 1] = cwd
+    local res, err = rex.session.new_split{
+      anchor_id = layout_root(win, focused.block_id),
+      direction = "horizontal",
+      side = "before",
+      ratio = width,
+      focus = true,
+      layout = {
+        block = {
+          flavor = TERMINAL .. ".shell",
+          label = TREE,
+          options = { command = command, cwd = cwd },
+        },
+      },
+    }
+    if err then error(err, 0) end
+    return res
+  end
+
+  rex.action{
+    name = "twig_tree",
+    title = "twig: Toggle Project Tree",
+    description = "Open the project tree beside this terminal, focus it, or close it",
+    keywords = "files project explorer git tree twig",
+    run = function(ctx)
+      local focused = ctx.block_id and block_info(ctx.block_id)
+      if not focused then error("no focused block", 0) end
+      local existing = tree_in(focused.window_id)
+      if existing and existing ~= focused.block_id then
+        rex.session.focus_block{ block_id = existing }
+        return { focused = existing }
+      elseif existing then
+        rex.call("block.close", { session_id = ctx.session_id, block_id = existing })
+        return { closed = existing }
+      end
+      return open_tree(focused)
+    end,
+  }
+
+  if opts.key ~= false then
+    rex.bind(opts.key or "cmd+shift+e", "twig_tree")
+  end
+end
+
+return M
