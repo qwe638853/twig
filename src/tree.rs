@@ -10,14 +10,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::env::Env;
-use crate::git::{self, Kind, Snapshot};
+use crate::git::{self, Against, Kind, Snapshot};
 
 /// Something that happened, fed to the tree.
 #[derive(Debug)]
 pub enum Msg {
     Input(Event),
     FsChanged(Vec<PathBuf>),
-    Git(Snapshot),
+    Git(Box<Snapshot>),
     /// The followed terminal's working directory changed.
     FollowedCwd(PathBuf),
     /// The followed terminal went away.
@@ -27,8 +27,8 @@ pub enum Msg {
 /// Work the tree asks its runtime to do.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
-    /// Read the git status of the repository containing this directory.
-    RefreshGit(PathBuf),
+    /// Read the git status of the repository containing this directory, against a baseline.
+    RefreshGit(PathBuf, Against),
     /// Watch this directory (recursively) for changes instead of the previous one.
     Watch(PathBuf),
 }
@@ -36,7 +36,7 @@ pub enum Effect {
 /// Runs one effect to completion and returns the message carrying its result.
 pub fn run_effect(effect: Effect, env: &Env, lines: &mut git::LineCache) -> Option<Msg> {
     match effect {
-        Effect::RefreshGit(root) => Some(Msg::Git(git::snapshot(&root, env, lines))),
+        Effect::RefreshGit(root, against) => Some(Msg::Git(Box::new(git::snapshot(&root, env, against, lines)))),
         Effect::Watch(_) => None,
     }
 }
@@ -61,6 +61,10 @@ pub struct TreeApp {
     git: Snapshot,
     /// Whether changed files show their line counts (`n`).
     show_counts: bool,
+    /// The baseline asked for with `b`; the snapshot says which one it actually used.
+    against: Against,
+    /// Whether the tree lists only changed files (`c`).
+    changes_only: bool,
     /// The project root's own ignore rules, used to skip git runs for changes in ignored paths.
     ignores: ignore::gitignore::Gitignore,
     effects: Vec<Effect>,
@@ -78,7 +82,7 @@ impl TreeApp {
     pub fn new(start: &Path, env: &Env) -> Self {
         let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
         let root = crate::git::toplevel(&start, env).unwrap_or_else(|| start.clone());
-        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), show_counts: true, ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), has_terminal: false, following: false, last_cwd: Some(start), message: None, quit: false };
+        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), show_counts: true, against: Against::Head, changes_only: false, ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), has_terminal: false, following: false, last_cwd: Some(start), message: None, quit: false };
         app.load_ignores();
         app.rebuild();
         app.refresh_git();
@@ -96,7 +100,11 @@ impl TreeApp {
         match msg {
             Msg::Input(Event::Key(key)) if key.kind != KeyEventKind::Release => self.key(key),
             Msg::Git(snap) => {
-                self.git = snap;
+                if let Some(why) = &snap.base_error {
+                    self.against = Against::Head;
+                    self.message = Some(why.clone());
+                }
+                self.git = *snap;
                 self.rebuild();
             }
             Msg::FsChanged(paths) => self.fs_changed(&paths),
@@ -122,6 +130,17 @@ impl TreeApp {
             KeyCode::Char('G') | KeyCode::End => self.sel = self.rows.len().saturating_sub(1),
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('n') => self.show_counts = !self.show_counts,
+            KeyCode::Char('b') => {
+                self.against = match self.against {
+                    Against::Head => Against::BaseBranch,
+                    Against::BaseBranch => Against::Head,
+                };
+                self.refresh_git();
+            }
+            KeyCode::Char('c') => {
+                self.changes_only = !self.changes_only;
+                self.rebuild();
+            }
             KeyCode::Char('f') if self.has_terminal => self.following = !self.following,
             KeyCode::Char('u') => self.root_up(),
             KeyCode::Char('C') => self.root_here(),
@@ -140,7 +159,7 @@ impl TreeApp {
     }
 
     fn refresh_git(&mut self) {
-        let effect = Effect::RefreshGit(self.root.clone());
+        let effect = Effect::RefreshGit(self.root.clone(), self.against);
         if !self.effects.contains(&effect) {
             self.effects.push(effect);
         }
@@ -242,6 +261,11 @@ impl TreeApp {
         }
     }
 
+    /// Whether a folder's children are listed: every folder is open in the changes view.
+    fn is_open(&self, dir: &Path) -> bool {
+        self.changes_only || self.expanded.contains(dir)
+    }
+
     fn selected_row(&self) -> Option<&Row> {
         self.rows.get(self.sel)
     }
@@ -323,7 +347,7 @@ impl TreeApp {
 
     fn push_children(&self, dir: &Path, depth: usize, out: &mut Vec<Row>) {
         for row in self.list(dir, depth) {
-            let open = row.is_dir && self.expanded.contains(&row.path);
+            let open = row.is_dir && self.is_open(&row.path);
             let path = row.path.clone();
             out.push(row);
             if open {
@@ -333,6 +357,9 @@ impl TreeApp {
     }
 
     fn list(&self, dir: &Path, depth: usize) -> Vec<Row> {
+        if self.changes_only {
+            return self.list_changed(dir, depth);
+        }
         let mut walk = ignore::WalkBuilder::new(dir);
         walk.max_depth(Some(1)).hidden(false).ignore(false).git_global(self.env.global_gitignore);
         let mut rows: Vec<Row> = walk
@@ -347,8 +374,29 @@ impl TreeApp {
             })
             .collect();
         self.add_ghosts(dir, depth, &mut rows);
-        rows.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        sort_rows(&mut rows);
         rows
+    }
+
+    /// The changed files directly inside `dir`, and the folders leading to the others.
+    fn list_changed(&self, dir: &Path, depth: usize) -> Vec<Row> {
+        let mut rows: Vec<Row> = Vec::new();
+        for changed in self.changed_files() {
+            let Ok(rest) = changed.strip_prefix(dir) else { continue };
+            let Some(first) = rest.components().next() else { continue };
+            let path = dir.join(first);
+            if rows.iter().any(|r| r.path == path) {
+                continue;
+            }
+            rows.push(Row { name: printable(&first.as_os_str().to_string_lossy()), is_dir: path != changed, path, depth });
+        }
+        sort_rows(&mut rows);
+        rows
+    }
+
+    /// Every file that differs from the baseline under the project root, untracked ones included.
+    fn changed_files(&self) -> impl Iterator<Item = &Path> {
+        self.git.files.keys().filter(|p| p.starts_with(&self.root) && **p != self.root).map(PathBuf::as_path)
     }
 
     /// Adds rows for deleted, uncommitted files (and folders that only held them) directly inside `dir`.
@@ -369,18 +417,35 @@ impl TreeApp {
         }
     }
 
+    /// `PROJECT · branch · vs <baseline> · changed only (N) · paused`, each part only when it applies.
+    fn header(&self) -> Line<'static> {
+        let name = self.root.file_name().map(|n| printable(&n.to_string_lossy().to_uppercase())).unwrap_or_default();
+        let mut spans = vec![Span::raw(name)];
+        let sep = || Span::raw(" · ");
+        if let Some(branch) = &self.git.branch {
+            spans.extend([sep(), Span::raw(printable(branch))]);
+            let baseline = match &self.git.base {
+                Some(base) => Span::styled(
+                    format!("vs {} @ {}", printable(&base.branch), base.short),
+                    Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+                ),
+                None => Span::raw("vs HEAD"),
+            };
+            spans.extend([sep(), baseline]);
+        }
+        if self.changes_only {
+            spans.extend([sep(), Span::styled(format!("changed only ({})", self.changed_files().count()), Style::new().fg(Color::Cyan))]);
+        }
+        if self.has_terminal && !self.following {
+            spans.extend([sep(), Span::raw("paused")]);
+        }
+        Line::from(spans)
+    }
+
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
         let width = area.width as usize;
-        let mut header = self.root.file_name().map(|n| printable(&n.to_string_lossy().to_uppercase())).unwrap_or_default();
-        if let Some(branch) = &self.git.branch {
-            header.push_str(" · ");
-            header.push_str(&printable(branch));
-        }
-        if self.has_terminal && !self.following {
-            header.push_str(" · paused");
-        }
-        let mut lines = vec![Line::from(header)];
+        let mut lines = vec![self.header()];
         let footer = usize::from(self.message.is_some());
         self.height = (area.height as usize).saturating_sub(1 + footer);
         if self.sel < self.offset {
@@ -389,7 +454,7 @@ impl TreeApp {
             self.offset = self.sel + 1 - self.height;
         }
         for (i, row) in self.rows.iter().enumerate().skip(self.offset).take(self.height) {
-            let chevron = match (row.is_dir, self.expanded.contains(&row.path)) {
+            let chevron = match (row.is_dir, self.is_open(&row.path)) {
                 (true, true) => "⌄ ",
                 (true, false) => "› ",
                 (false, _) => "  ",
@@ -433,6 +498,11 @@ impl TreeApp {
         }
         frame.render_widget(Paragraph::new(lines), area);
     }
+}
+
+/// Folders first, then by name, ignoring case.
+fn sort_rows(rows: &mut [Row]) {
+    rows.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
 }
 
 /// `+N −M` for a file's line counts, leaving out a side that is zero.

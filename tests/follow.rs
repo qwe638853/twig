@@ -26,7 +26,7 @@ fn re_roots_when_the_followed_terminal_moves_to_another_repository() {
     tree.terminal_cd(&second.join("lib/inner"));
 
     let name = second.path().file_name().unwrap().to_string_lossy().to_uppercase();
-    assert_eq!(tree.header(), format!("{name} · main"));
+    assert_eq!(tree.header(), format!("{name} · main · vs HEAD"));
     assert_eq!(tree.rows(), vec!["⌄ lib", "⌄ inner", "b.rs"]);
     assert_eq!(tree.selected(), "inner");
     assert_eq!(tree.colour_of("b.rs"), ratatui::style::Color::Yellow, "git state is read for the new root");
@@ -111,11 +111,11 @@ fn capital_c_roots_the_tree_at_the_selected_folder_or_the_file_s_folder() {
     let mut tree = Tree::open(repo.path());
 
     tree.press("C"); // on src
-    assert_eq!(tree.header(), "SRC · main");
+    assert_eq!(tree.header(), "SRC · main · vs HEAD");
     assert_eq!(tree.rows(), vec!["› core", "b.rs"]);
 
     tree.press_all(&["j", "C"]); // on b.rs: stays rooted at src
-    assert_eq!(tree.header(), "SRC · main");
+    assert_eq!(tree.header(), "SRC · main · vs HEAD");
     assert_eq!(tree.selected(), "b.rs");
 }
 

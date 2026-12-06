@@ -72,6 +72,26 @@ pub struct Snapshot {
     pub dirs: std::collections::HashMap<PathBuf, Kind>,
     /// Line counts of changed text files by absolute path; binary files have none.
     pub counts: HashMap<PathBuf, Counts>,
+    /// What the files are compared against: `None` for HEAD (or outside a repository).
+    pub base: Option<Base>,
+    /// Why the base-branch baseline was asked for but HEAD was used instead.
+    pub base_error: Option<String>,
+}
+
+/// What a snapshot is asked to compare the work tree against.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Against {
+    #[default]
+    Head,
+    /// The merge-base of HEAD with the base branch.
+    BaseBranch,
+}
+
+/// The base-branch baseline in use: the branch and the merge-base's short hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Base {
+    pub branch: String,
+    pub short: String,
 }
 
 /// Lines added and removed in one file against the baseline.
@@ -137,8 +157,9 @@ impl Snapshot {
     }
 }
 
-/// Reads the status of the repository containing `dir`. Outside a repository, the snapshot is empty.
-pub fn snapshot(dir: &Path, env: &Env, cache: &mut LineCache) -> Snapshot {
+/// Reads the status of the repository containing `dir` against `against`. Outside a
+/// repository, the snapshot is empty.
+pub fn snapshot(dir: &Path, env: &Env, against: Against, cache: &mut LineCache) -> Snapshot {
     let Some(top) = toplevel(dir, env) else { return Snapshot::default() };
     let out = git(&top, env)
         .args(["status", "--porcelain=v1", "-z", "-b", "--untracked-files=all"])
@@ -147,20 +168,128 @@ pub fn snapshot(dir: &Path, env: &Env, cache: &mut LineCache) -> Snapshot {
         Ok(out) if out.status.success() => parse_status(&top, &out.stdout),
         _ => return Snapshot::default(),
     };
+    let mut from = "HEAD".to_string();
+    if against == Against::BaseBranch {
+        match resolve_base(&top, env, snap.branch.as_deref()) {
+            Ok((base, commit)) => {
+                // Tracked files come from the diff against the merge-base; untracked files
+                // and conflicts only status knows about.
+                let tracked = diff(&top, env, &["--name-status"], &commit).map(|raw| parse_name_status(&top, &raw));
+                if let Some(tracked) = tracked {
+                    snap.files.retain(|_, s| matches!(s.kind, Kind::Untracked | Kind::Conflict));
+                    for (path, status) in tracked {
+                        snap.files.entry(path).or_insert(status);
+                    }
+                    snap.dirs = dirs_of(&top, &snap.files);
+                    snap.base = Some(base);
+                    from = commit;
+                } else {
+                    snap.base_error = Some(format!("can't compare with {}", base.branch));
+                }
+            }
+            Err(why) => snap.base_error = Some(why),
+        }
+    }
     // Fails before the first commit, when there is no HEAD to count against: then no counts at all.
-    let out = git(&top, env)
-        .args(["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "-M", "HEAD", "--"])
-        .output();
-    if let Ok(out) = out
-        && out.status.success()
-    {
-        snap.counts = parse_numstat(&top, &out.stdout);
+    if let Some(raw) = diff(&top, env, &["--numstat"], &from) {
+        snap.counts = parse_numstat(&top, &raw);
         let untracked: Vec<&Path> =
             snap.files.iter().filter(|(_, s)| s.kind == Kind::Untracked).map(|(p, _)| p.as_path()).collect();
         let counted = cache.count(&untracked);
         snap.counts.extend(counted);
     }
     snap
+}
+
+/// `git diff <format> -z -M <from> --`: the work tree against commit `from`, never running a
+/// command the repository configures.
+fn diff(top: &Path, env: &Env, format: &[&str], from: &str) -> Option<Vec<u8>> {
+    let out = git(top, env)
+        .args(["diff", "--no-ext-diff", "--no-textconv", "-z", "-M"])
+        .args(format)
+        .args([from, "--"])
+        .output()
+        .ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+/// Runs a git command and returns its trimmed output, if it succeeded with some.
+fn read(top: &Path, env: &Env, args: &[&str]) -> Option<String> {
+    let out = git(top, env).args(args).output().ok()?;
+    let s = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (out.status.success() && !s.is_empty()).then_some(s)
+}
+
+/// The full hash of the commit `name` names, if it names one.
+fn commit_of(top: &Path, env: &Env, name: &str) -> Option<String> {
+    // Never let a configured name be read as an option.
+    if name.starts_with('-') {
+        return None;
+    }
+    read(top, env, &["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")])
+}
+
+/// The base branch and the full hash of its merge-base with HEAD, or why there is none to use.
+///
+/// The base branch is `git config twig.base`, else `origin/HEAD`, `main`, then `master`.
+pub fn resolve_base(top: &Path, env: &Env, current: Option<&str>) -> Result<(Base, String), String> {
+    let (branch, tip) = match read(top, env, &["config", "--get", "twig.base"]) {
+        Some(name) => match commit_of(top, env, &name) {
+            Some(tip) => (name, tip),
+            None => return Err(format!("twig.base: no branch {name}")),
+        },
+        None => {
+            let origin = read(top, env, &["rev-parse", "--abbrev-ref", "origin/HEAD"]);
+            origin
+                .into_iter()
+                .chain(["main".to_string(), "master".to_string()])
+                .find_map(|name| commit_of(top, env, &name).map(|tip| (name, tip)))
+                .ok_or("no base branch (set git config twig.base)")?
+        }
+    };
+    if current.is_some_and(|c| c == branch || branch.strip_prefix("origin/") == Some(c)) {
+        return Err(format!("on base branch {branch}: nothing to compare"));
+    }
+    let base = read(top, env, &["merge-base", "HEAD", &tip]).ok_or(format!("no merge-base with {branch}"))?;
+    if read(top, env, &["rev-parse", "HEAD"]).as_deref() == Some(&base) {
+        return Err(format!("no commits since {branch} yet"));
+    }
+    let short = read(top, env, &["rev-parse", "--short", &base]).unwrap_or_else(|| base[..7].to_string());
+    Ok((Base { branch, short }, base))
+}
+
+/// Parses `git diff --name-status -z` output for the work tree at `top`, keyed by the new path.
+pub fn parse_name_status(top: &Path, raw: &[u8]) -> HashMap<PathBuf, FileStatus> {
+    let mut files = HashMap::new();
+    let mut fields = raw.split(|&b| b == 0);
+    while let Some(status) = fields.next() {
+        let Some(&letter) = status.first() else { continue };
+        if matches!(letter, b'R' | b'C') {
+            fields.next(); // the old path
+        }
+        let Some(path) = fields.next().filter(|p| !p.is_empty()) else { break };
+        let kind = match letter {
+            b'A' | b'C' => Kind::Added,
+            b'D' => Kind::Deleted,
+            b'R' => Kind::Renamed,
+            b'U' => Kind::Conflict,
+            _ => Kind::Modified,
+        };
+        files.insert(top.join(String::from_utf8_lossy(path).as_ref()), FileStatus { kind, code: [letter, b' '] });
+    }
+    files
+}
+
+/// Every folder under `top` holding a changed file, with the most important kind inside.
+fn dirs_of(top: &Path, files: &HashMap<PathBuf, FileStatus>) -> HashMap<PathBuf, Kind> {
+    let mut dirs = HashMap::new();
+    for (path, status) in files {
+        for dir in path.ancestors().skip(1).take_while(|d| d.starts_with(top)) {
+            let k = dirs.entry(dir.to_path_buf()).or_insert(status.kind);
+            *k = (*k).max(status.kind);
+        }
+    }
+    dirs
 }
 
 /// Parses `git diff --numstat -z` output for the work tree at `top`, keyed by the new path.
@@ -205,13 +334,9 @@ pub fn parse_status(top: &Path, raw: &[u8]) -> Snapshot {
             records.next(); // the rename or copy source follows
         }
         let path = top.join(String::from_utf8_lossy(&rec[3..]).as_ref());
-        let kind = kind_of(code);
-        for dir in path.ancestors().skip(1).take_while(|d| d.starts_with(top)) {
-            let k = snap.dirs.entry(dir.to_path_buf()).or_insert(kind);
-            *k = (*k).max(kind);
-        }
-        snap.files.insert(path, FileStatus { kind, code });
+        snap.files.insert(path, FileStatus { kind: kind_of(code), code });
     }
+    snap.dirs = dirs_of(top, &snap.files);
     snap
 }
 

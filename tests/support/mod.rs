@@ -77,6 +77,18 @@ impl Repo {
         self
     }
 
+    /// The trimmed output of a git command run in the repository.
+    pub fn read(&self, args: &[&str]) -> String {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(&self.root).args(args);
+        for (k, v) in isolated_env().git_vars() {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("run git");
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
     pub fn commit_all(&self) -> &Self {
         self.git(&["add", "-A"]).git(&["commit", "-q", "-m", "commit"])
     }
@@ -123,7 +135,7 @@ impl Tree {
             }
             for e in effects {
                 match &e {
-                    twig::tree::Effect::RefreshGit(_) => self.git_runs += 1,
+                    twig::tree::Effect::RefreshGit(..) => self.git_runs += 1,
                     twig::tree::Effect::Watch(root) => self.watched = Some(root.clone()),
                 }
                 if let Some(msg) = twig::tree::run_effect(e, &self.env, &mut self.lines) {
@@ -231,6 +243,12 @@ impl Tree {
             .into_iter()
             .map(|r| r.trim_start_matches(['│', ' ']).split("  ").next().unwrap_or("").to_string())
             .collect()
+    }
+
+    /// The cell at column `x` of the header.
+    pub fn header_cell(&mut self, x: u16) -> ratatui::buffer::Cell {
+        self.terminal.draw(|f| self.app.draw(f)).unwrap();
+        self.terminal.backend().buffer()[(x, 0)].clone()
     }
 
     pub fn header(&mut self) -> String {

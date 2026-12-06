@@ -85,16 +85,16 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>) -> std::io::Result<()> 
     });
 
     // Git runs off the UI thread; a burst of requests becomes one run.
-    let (git_tx, git_rx) = mpsc::channel::<PathBuf>();
+    let (git_tx, git_rx) = mpsc::channel::<(PathBuf, twig::git::Against)>();
     let snap_tx = tx.clone();
     let git_env = env.clone();
     thread::spawn(move || {
         let mut lines = twig::git::LineCache::default();
-        while let Ok(mut root) = git_rx.recv() {
+        while let Ok(mut job) = git_rx.recv() {
             while let Ok(newer) = git_rx.try_recv() {
-                root = newer;
+                job = newer;
             }
-            if let Some(msg) = twig::tree::run_effect(Effect::RefreshGit(root), &git_env, &mut lines)
+            if let Some(msg) = twig::tree::run_effect(Effect::RefreshGit(job.0, job.1), &git_env, &mut lines)
                 && snap_tx.send(msg).is_err()
             {
                 break;
@@ -125,8 +125,8 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>) -> std::io::Result<()> 
         loop {
             for effect in app.take_effects() {
                 match effect {
-                    Effect::RefreshGit(root) => {
-                        let _ = git_tx.send(root);
+                    Effect::RefreshGit(root, against) => {
+                        let _ = git_tx.send((root, against));
                     }
                     Effect::Watch(root) => {
                         if let Ok(mut current) = watched.lock() {

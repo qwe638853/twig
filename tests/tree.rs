@@ -297,7 +297,7 @@ fn header_names_the_project_in_capitals_and_the_branch() {
     let mut tree = Tree::open(repo.path());
     let name = repo.path().file_name().unwrap().to_string_lossy().to_uppercase();
 
-    assert_eq!(tree.header(), format!("{name} · main"));
+    assert_eq!(tree.header(), format!("{name} · main · vs HEAD"));
 }
 
 #[test]
