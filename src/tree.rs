@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -28,6 +28,8 @@ pub enum Msg {
     Files(PathBuf, Vec<PathBuf>),
     /// Something for the bottom line, such as why the viewer couldn't open.
     Notice(String),
+    /// The contents of `keys.conf` (empty when there is none), at start and on every change.
+    KeysConf(String),
 }
 
 /// Work the tree asks its runtime to do.
@@ -110,6 +112,11 @@ pub struct TreeApp {
     last_cwd: Option<PathBuf>,
     /// Go to File, while it is open.
     finder: Option<Finder>,
+    keymap: crate::keys::Keymap,
+    /// Whether the bottom line is showing a `keys.conf` mistake.
+    keys_error: bool,
+    /// Whether the key help covers the tree (`?`).
+    help: bool,
     /// A message on the bottom line, kept until another replaces it.
     message: Option<String>,
     quit: bool,
@@ -119,7 +126,7 @@ impl TreeApp {
     pub fn new(start: &Path, env: &Env) -> Self {
         let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
         let root = crate::git::toplevel(&start, env).unwrap_or_else(|| start.clone());
-        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), show_counts: true, against: Against::Head, changes_only: false, ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), terminal: None, following: false, last_cwd: Some(start), finder: None, message: None, quit: false };
+        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), show_counts: true, against: Against::Head, changes_only: false, ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), terminal: None, following: false, last_cwd: Some(start), finder: None, keymap: crate::keys::Keymap::defaults(crate::keys::Pane::Tree), keys_error: false, help: false, message: None, quit: false };
         app.load_ignores();
         app.rebuild();
         app.refresh_git();
@@ -177,69 +184,91 @@ impl TreeApp {
             }
             Msg::Input(Event::Mouse(mouse)) if self.finder.is_none() => self.mouse(mouse),
             Msg::Notice(text) => self.message = Some(text),
+            Msg::KeysConf(conf) => self.keys_conf(&conf),
             Msg::FollowedCwd(_) | Msg::Input(_) => {}
         }
     }
 
     fn key(&mut self, key: KeyEvent) {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.help {
+            self.help = false; // any key closes the help
+            return;
+        }
+        // Fixed: F12 is what the Lua module types to open Go to File in a tree already open.
+        if key.code == KeyCode::F(12) {
+            self.open_finder();
+            return;
+        }
         let half = (self.height / 2).max(1) as isize;
-        match key.code {
-            KeyCode::Char('d') if ctrl => self.move_by(half),
-            KeyCode::Char('u') if ctrl => self.move_by(-half),
-            KeyCode::PageDown => self.move_by(half),
-            KeyCode::PageUp => self.move_by(-half),
-            KeyCode::Char('g') | KeyCode::Home => self.sel = 0,
-            KeyCode::Char('G') | KeyCode::End => self.sel = self.rows.len().saturating_sub(1),
-            KeyCode::Char('q') => self.quit = true,
-            KeyCode::Char('n') => self.show_counts = !self.show_counts,
-            // F12 is what the Lua module types to open Go to File in a tree that is already open.
-            KeyCode::Char('/') | KeyCode::F(12) => self.open_finder(),
-            KeyCode::Char('b') => {
+        let Some(action) = self.keymap.action(&key) else { return };
+        match action {
+            "down" => self.move_by(1),
+            "up" => self.move_by(-1),
+            "page_down" => self.move_by(half),
+            "page_up" => self.move_by(-half),
+            "top" => self.sel = 0,
+            "bottom" => self.sel = self.rows.len().saturating_sub(1),
+            "expand" => self.expand_or_enter(),
+            "collapse" => self.collapse_or_leave(),
+            "open" => self.activate(),
+            "peek" => self.open_selected(false, false),
+            "diff" => self.open_selected(true, true),
+            "edit" => {
+                if let Some(row) = self.selected_row().filter(|r| !r.is_dir) {
+                    self.effects.push(Effect::Open(Open { path: row.path.clone(), line: None, focus: true, diff: false, edit: true }));
+                }
+            }
+            "find" => self.open_finder(),
+            "changes" => {
+                self.changes_only = !self.changes_only;
+                self.rebuild();
+            }
+            "branch" => {
                 self.against = match self.against {
                     Against::Head => Against::BaseBranch,
                     Against::BaseBranch => Against::Head,
                 };
                 self.refresh_git();
             }
-            KeyCode::Char('c') => {
-                self.changes_only = !self.changes_only;
-                self.rebuild();
-            }
-            KeyCode::Char('f') if self.terminal.is_some() => self.following = !self.following,
-            KeyCode::Char('a') => self.send_path(),
-            KeyCode::Char('y') => self.copy_path(false),
-            KeyCode::Char('Y') => self.copy_path(true),
-            KeyCode::Char('R') => {
+            "line_counts" => self.show_counts = !self.show_counts,
+            "send_path" => self.send_path(),
+            "copy_path" => self.copy_path(false),
+            "copy_absolute" => self.copy_path(true),
+            "file_manager" => {
                 if let Some(row) = self.selected_row() {
                     self.effects.push(Effect::ShowInFileManager(row.path.clone()));
                 }
             }
-            KeyCode::Char('O') => {
+            "open_app" => {
                 if let Some(row) = self.selected_row() {
                     self.effects.push(Effect::OpenDefault(row.path.clone()));
                 }
             }
-            KeyCode::Char('u') => self.root_up(),
-            KeyCode::Char('C') => self.root_here(),
-            KeyCode::Char('r') => {
+            "follow" if self.terminal.is_some() => self.following = !self.following,
+            "root_up" => self.root_up(),
+            "root_here" => self.root_here(),
+            "refresh" => {
                 self.load_ignores();
                 self.rebuild();
                 self.refresh_git();
             }
-            KeyCode::Char('j') | KeyCode::Down => self.move_by(1),
-            KeyCode::Char('k') | KeyCode::Up => self.move_by(-1),
-            KeyCode::Char('l') | KeyCode::Right => self.expand_or_enter(),
-            KeyCode::Char('h') | KeyCode::Left => self.collapse_or_leave(),
-            KeyCode::Enter => self.activate(),
-            KeyCode::Char(' ' | 'o') => self.open_selected(false, false),
-            KeyCode::Char('d') if !ctrl => self.open_selected(true, true),
-            KeyCode::Char('e') => {
-                if let Some(row) = self.selected_row().filter(|r| !r.is_dir) {
-                    self.effects.push(Effect::Open(Open { path: row.path.clone(), line: None, focus: true, diff: false, edit: true }));
-                }
-            }
+            "help" => self.help = true,
+            "quit" => self.quit = true,
             _ => {}
+        }
+    }
+
+    /// `keys.conf` was read (or changed): rebind, and say what was wrong with it.
+    fn keys_conf(&mut self, conf: &str) {
+        let (keymap, errors) = crate::keys::Keymap::parse(crate::keys::Pane::Tree, conf);
+        self.keymap = keymap;
+        if let Some(first) = errors.first() {
+            let more = if errors.len() > 1 { format!(" (and {} more)", errors.len() - 1) } else { String::new() };
+            self.message = Some(format!("{first}{more}"));
+            self.keys_error = true;
+        } else if self.keys_error {
+            self.message = None;
+            self.keys_error = false;
         }
     }
 
@@ -675,6 +704,9 @@ impl TreeApp {
             let body = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
             f.draw(frame, body, &self.git, self.show_counts);
         }
+        if self.help {
+            draw_help(frame, &self.keymap);
+        }
     }
 }
 
@@ -720,3 +752,21 @@ pub(crate) fn printable(s: &str) -> String {
         })
         .collect()
 }
+
+/// The key help over the whole pane: every action with its current keys.
+pub(crate) fn draw_help(frame: &mut Frame, keymap: &crate::keys::Keymap) {
+    let area = frame.area();
+    let bindings = keymap.bindings();
+    let keys_width = bindings.iter().map(|(_, k, _)| k.join(" ").chars().count()).max().unwrap_or(0).min(area.width as usize / 2);
+    let mut lines = vec![Line::styled("Keys — any key closes this; change them in keys.conf (twig keys)", Style::new().add_modifier(Modifier::BOLD))];
+    for (_, keys, desc) in bindings {
+        let keys = if keys.is_empty() { "—".to_string() } else { keys.join(" ") };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{keys:<keys_width$}  "), Style::new().fg(Color::Cyan)),
+            Span::raw(desc),
+        ]));
+    }
+    frame.render_widget(ratatui::widgets::Clear, area);
+    frame.render_widget(Paragraph::new(lines), area);
+}
+

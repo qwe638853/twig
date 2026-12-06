@@ -30,6 +30,8 @@ pub enum Msg {
     Scheme(Scheme),
     /// Something for the bottom line, such as why the editor didn't start.
     Notice(String),
+    /// The contents of `keys.conf` (empty when there is none), at start and on every change.
+    KeysConf(String),
 }
 
 /// Work the viewer asks its runtime to do.
@@ -216,6 +218,11 @@ pub struct ViewerApp {
     hit: Option<usize>,
     /// A note for the bottom line, until the next key.
     message: Option<String>,
+    keymap: crate::keys::Keymap,
+    /// What is wrong with `keys.conf`, shown on the bottom line until it is fixed.
+    keys_error: Option<String>,
+    /// Whether the key help covers the viewer (`?`).
+    help: bool,
     /// Turns non-PNG images into PNG.
     convert: crate::image::Converter,
     /// A cell's size in pixels, for fitting images.
@@ -246,6 +253,9 @@ impl ViewerApp {
             search: None,
             hit: None,
             message: None,
+            keymap: crate::keys::Keymap::defaults(crate::keys::Pane::Viewer),
+            keys_error: None,
+            help: false,
             convert: crate::image::convert_to_png,
             cell_px: (8, 16),
             graphics: Vec::new(),
@@ -313,6 +323,7 @@ impl ViewerApp {
             }
             Msg::Scheme(_) => {}
             Msg::Notice(text) => self.message = Some(text),
+            Msg::KeysConf(conf) => self.keys_conf(&conf),
             Msg::Input(Event::Key(key)) if key.kind != KeyEventKind::Release => self.key(key),
             Msg::Input(Event::Mouse(mouse)) => self.mouse(mouse),
             Msg::Input(_) => {}
@@ -462,50 +473,76 @@ impl ViewerApp {
             self.prompt_key(key);
             return;
         }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.help {
+            self.help = false; // any key closes the help
+            return;
+        }
+        // Fixed: 1-9 jump to a viewer tab.
+        if let KeyCode::Char(c @ '1'..='9') = key.code
+            && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+        {
+            let i = c as usize - '1' as usize;
+            if i < self.tabs.len() {
+                self.active = i;
+                self.hit = None;
+            }
+            return;
+        }
         let page = self.height.max(1) as isize;
         let half = (self.height / 2).max(1) as isize;
-        match key.code {
-            KeyCode::Char('Q') => self.quit = true,
-            KeyCode::Esc => self.effects.push(Effect::FocusTree),
-            KeyCode::Char('d') if ctrl => self.scroll_by(half),
-            KeyCode::Char('u') if ctrl => self.scroll_by(-half),
-            KeyCode::Char('j') | KeyCode::Down => self.scroll_by(1),
-            KeyCode::Char('k') | KeyCode::Up => self.scroll_by(-1),
-            KeyCode::Char(' ') | KeyCode::PageDown => self.scroll_by(page),
-            KeyCode::Char('b') | KeyCode::PageUp => self.scroll_by(-page),
-            KeyCode::Char('g') | KeyCode::Home => self.scroll_by(isize::MIN / 2),
-            KeyCode::Char('G') | KeyCode::End => self.scroll_by(isize::MAX / 2),
-            KeyCode::Char(']') | KeyCode::Tab => self.switch_by(1),
-            KeyCode::Char('[') | KeyCode::BackTab => self.switch_by(-1),
-            KeyCode::Char(c @ '1'..='9') => {
-                let i = c as usize - '1' as usize;
-                if i < self.tabs.len() {
-                    self.active = i;
-                }
-            }
-            KeyCode::Char('x') => self.close_tab(),
-            KeyCode::Char('d') => self.toggle_diff(),
-            KeyCode::Char('m') => self.toggle_markdown(),
-            KeyCode::Char('/') => self.prompt = Some(String::new()),
-            KeyCode::Char('n') => self.find_next(true),
-            KeyCode::Char('N') => self.find_next(false),
-            KeyCode::Char('w') => {
+        let Some(action) = self.keymap.action(&key) else { return };
+        match action {
+            "down" => self.scroll_by(1),
+            "up" => self.scroll_by(-1),
+            "page_down" => self.scroll_by(page),
+            "page_up" => self.scroll_by(-page),
+            "half_down" => self.scroll_by(half),
+            "half_up" => self.scroll_by(-half),
+            "top" => self.scroll_by(isize::MIN / 2),
+            "bottom" => self.scroll_by(isize::MAX / 2),
+            "next_tab" => self.switch_by(1),
+            "prev_tab" => self.switch_by(-1),
+            "close" => self.close_tab(),
+            "diff" => self.toggle_diff(),
+            "markdown" => self.toggle_markdown(),
+            "wrap" => {
                 self.wrap = !self.wrap;
                 self.clamp();
             }
-            KeyCode::Char('e') => {
+            "find" => self.prompt = Some(String::new()),
+            "find_next" => self.find_next(true),
+            "find_prev" => self.find_next(false),
+            "external_edit" => {
                 if let Some(tab) = self.tabs.get(self.active) {
                     self.effects.push(Effect::Edit(tab.path.clone(), self.current_line()));
                 }
             }
-            KeyCode::Char('O') => {
+            "open_app" => {
                 if let Some(tab) = self.tabs.get(self.active) {
                     self.effects.push(Effect::OpenDefault(tab.path.clone()));
                 }
             }
+            "reload" => {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    let path = tab.path.clone();
+                    self.reload(&[path]);
+                }
+            }
+            "back" => self.effects.push(Effect::FocusTree),
+            "help" => self.help = true,
+            "quit" => self.quit = true,
             _ => {}
         }
+    }
+
+    /// `keys.conf` was read (or changed): rebind, and say what was wrong with it.
+    fn keys_conf(&mut self, conf: &str) {
+        let (keymap, errors) = crate::keys::Keymap::parse(crate::keys::Pane::Viewer, conf);
+        self.keymap = keymap;
+        self.keys_error = errors.first().map(|first| {
+            let more = if errors.len() > 1 { format!(" (and {} more)", errors.len() - 1) } else { String::new() };
+            format!("{first}{more}")
+        });
     }
 
     /// Typing a search: Enter looks for it from the top line down, Esc gives up.
@@ -679,12 +716,19 @@ impl ViewerApp {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
+        self.draw_panes(frame);
+        if self.help {
+            crate::tree::draw_help(frame, &self.keymap);
+        }
+    }
+
+    fn draw_panes(&mut self, frame: &mut Frame) {
         let area = frame.area();
         let width = area.width as usize;
         self.width = width;
         let mut lines = vec![self.strip_line()];
         // The bottom line: the search being typed, else a note, else (later) the 2 MB notice.
-        let mut footer = match (&self.prompt, &self.message) {
+        let mut footer = match (&self.prompt, self.message.as_ref().or(self.keys_error.as_ref())) {
             (Some(p), _) => Some(Line::from(vec![Span::styled("/", Style::new().fg(Color::Cyan)), Span::raw(printable(p))])),
             (None, Some(m)) => Some(Line::styled(printable(m), Style::new().fg(Color::DarkGray))),
             (None, None) => None,
@@ -699,7 +743,8 @@ impl ViewerApp {
             self.height = self.height.saturating_sub(1);
         }
         // An image placed earlier goes when something else is shown.
-        let showing_image = self.tabs.get(self.active).is_some_and(|t| !t.diff_mode && matches!(t.body, Body::Image { .. }));
+        // Kitty images sit above text, so the key help takes the image down too.
+        let showing_image = !self.help && self.tabs.get(self.active).is_some_and(|t| !t.diff_mode && matches!(t.body, Body::Image { .. }));
         if !showing_image && self.placed.take().is_some() {
             self.graphics.extend(crate::image::delete());
         }
@@ -809,7 +854,7 @@ impl ViewerApp {
                 let rows = (area.height as usize).saturating_sub(2) as u16; // the strip and the caption
                 let (c, r) = crate::image::fit(*w, *h, area.width, rows, cell_px);
                 let key = (tab.path.clone(), tab.generation, 0, 1, c, r);
-                if self.placed.as_ref() != Some(&key) {
+                if showing_image && self.placed.as_ref() != Some(&key) {
                     if self.placed.is_some() {
                         self.graphics.extend(crate::image::delete());
                     }

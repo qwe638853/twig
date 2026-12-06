@@ -7,6 +7,7 @@ pub mod git;
 pub mod highlight;
 pub mod image;
 pub mod input;
+pub mod keys;
 pub mod markdown;
 pub mod protocol;
 pub mod rex;

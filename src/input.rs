@@ -148,8 +148,31 @@ fn modifiers(p: u16) -> KeyModifiers {
     if bits & 4 != 0 {
         m |= KeyModifiers::CONTROL;
     }
+    if bits & 8 != 0 {
+        m |= KeyModifiers::SUPER;
+    }
     m
 }
+
+/// The kitty keyboard protocol's `CSI code ; modifiers u`.
+fn csi_u(code: u16, mods: u16) -> Option<Input> {
+    let code = match code {
+        13 => KeyCode::Enter,
+        9 if modifiers(mods).contains(KeyModifiers::SHIFT) => return key(KeyCode::BackTab, KeyModifiers::SHIFT),
+        9 => KeyCode::Tab,
+        27 => KeyCode::Esc,
+        127 | 8 => KeyCode::Backspace,
+        // Keypad, media and lone modifier keys: nothing to bind.
+        57344.. => return None,
+        c => KeyCode::Char(char::from_u32(u32::from(c))?),
+    };
+    key(code, modifiers(mods))
+}
+
+/// Asks the terminal to send unambiguous key codes (kitty keyboard protocol, flag 1), so Esc
+/// arrives at once and cmd+ / alt+ keys can be told apart; and to stop again.
+pub const KEYBOARD_ON: &str = "\x1b[>1u";
+pub const KEYBOARD_OFF: &str = "\x1b[<u";
 
 fn csi(b: &[u8]) -> Step {
     // ESC [ params final, where the final byte is 0x40..=0x7e.
@@ -174,6 +197,7 @@ fn csi(b: &[u8]) -> Step {
             _ => None,
         },
         (Some(b'<'), b'M' | b'm') => mouse(p(0), p(1), p(2), fin == b'M'),
+        (None, b'u') => csi_u(p(0), p(1)),
         (None, b'A' | b'B' | b'C' | b'D' | b'H' | b'F' | b'Z') => {
             let code = match fin {
                 b'A' => KeyCode::Up,
@@ -316,6 +340,18 @@ mod tests {
         assert_eq!(parse("\u{e9}".as_bytes()[..1].as_ref(), false).1, 0, "keeps half a character");
         assert_eq!(keys(b"\x1b[?1;2cj"), vec![k(KeyCode::Char('j'), KeyModifiers::NONE)]);
         assert_eq!(keys(b"\x1b[200~"), vec![]);
+    }
+
+    #[test]
+    fn kitty_keyboard_protocol_keys() {
+        assert_eq!(keys(b"\x1b[27u"), vec![k(KeyCode::Esc, KeyModifiers::NONE)], "Esc without waiting");
+        assert_eq!(keys(b"\x1b[102;9u"), vec![k(KeyCode::Char('f'), KeyModifiers::SUPER)], "cmd+f");
+        assert_eq!(keys(b"\x1b[120;3u"), vec![k(KeyCode::Char('x'), KeyModifiers::ALT)]);
+        assert_eq!(keys(b"\x1b[100;5u"), vec![k(KeyCode::Char('d'), KeyModifiers::CONTROL)]);
+        assert_eq!(keys(b"\x1b[13u\x1b[9;2u"), vec![k(KeyCode::Enter, KeyModifiers::NONE), k(KeyCode::BackTab, KeyModifiers::SHIFT)]);
+        assert_eq!(keys(b"\x1b[1;9A"), vec![k(KeyCode::Up, KeyModifiers::SUPER)]);
+        assert_eq!(keys(b"\x1b[57441u"), vec![], "a lone shift");
+        assert_eq!(keys(b"\x1b[?1u"), vec![], "the answer to a flags query");
     }
 
     #[test]

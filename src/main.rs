@@ -8,13 +8,17 @@ use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, new_deboun
 use twig::env::Env;
 use twig::tree::{Effect, Msg, TreeApp};
 
-const USAGE: &str = "usage: twig tree [--follow PANE] [--width RATIO] [--find] [--theme NAME] [DIR]\n       twig view [--height RATIO] [--theme NAME]\n       twig setup-rex [--remove] [--no-reload]";
+const USAGE: &str = "usage: twig tree [--follow PANE] [--width RATIO] [--find] [--theme NAME] [DIR]\n       twig view [--height RATIO] [--theme NAME]\n       twig keys > ~/.config/twig/keys.conf\n       twig setup-rex [--remove] [--no-reload]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("tree" | "view") => {}
         Some("setup-rex") => return setup_rex(&args[1..]),
+        Some("keys") => {
+            print!("{}", twig::keys::template());
+            return ExitCode::SUCCESS;
+        }
         Some("-h" | "--help") => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -118,6 +122,8 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
         }
     });
 
+    let _keys_watch = watch_keys_conf(tx.clone(), Msg::KeysConf);
+
     // Opening files in the viewer, one at a time, so two quick opens can't start two viewers.
     let (view_tx, view_rx) = mpsc::channel::<ViewerJob>();
     let notice_tx = tx.clone();
@@ -180,6 +186,12 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
 
     let mut terminal = ratatui::init();
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
+    // Unambiguous keys (kitty keyboard protocol): Esc at once, cmd+ and alt+ bindable.
+    // Terminals without it ignore the request.
+    let _ = ratatui::crossterm::execute!(
+        std::io::stdout(),
+        ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    );
     let result = (|| -> std::io::Result<()> {
         loop {
             for effect in app.take_effects() {
@@ -233,6 +245,7 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
             }
         }
     })();
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::PopKeyboardEnhancementFlags);
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
     ratatui::restore();
     result
@@ -346,6 +359,7 @@ fn run_viewer(theme: Option<String>) -> std::io::Result<()> {
     let me = std::env::var("REX_BLOCK").unwrap_or_default();
     let (tx, rx) = mpsc::channel::<Msg>();
     let mut app = ViewerApp::new(&Env::from_user()).with_theme(theme);
+    let _keys_watch = watch_keys_conf(tx.clone(), Msg::KeysConf);
 
     // Requests from trees, through the socket named after this pane.
     let (req_tx, req_rx) = mpsc::channel();
@@ -436,6 +450,7 @@ fn run_viewer(theme: Option<String>) -> std::io::Result<()> {
     {
         use std::io::Write;
         let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_ON.as_bytes());
+        let _ = std::io::stdout().write_all(twig::input::KEYBOARD_ON.as_bytes());
         let _ = std::io::stdout().flush();
     }
     let result = (|| -> std::io::Result<()> {
@@ -471,6 +486,7 @@ fn run_viewer(theme: Option<String>) -> std::io::Result<()> {
                         {
                             use std::io::Write;
                             let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_OFF.as_bytes());
+        let _ = std::io::stdout().write_all(twig::input::KEYBOARD_OFF.as_bytes());
                         }
                         let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
                         ratatui::restore();
@@ -482,6 +498,7 @@ fn run_viewer(theme: Option<String>) -> std::io::Result<()> {
                         {
                             use std::io::Write;
                             let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_ON.as_bytes());
+        let _ = std::io::stdout().write_all(twig::input::KEYBOARD_ON.as_bytes());
                             let _ = std::io::stdout().flush();
                         }
                         let _ = terminal.clear();
@@ -521,8 +538,41 @@ fn run_viewer(theme: Option<String>) -> std::io::Result<()> {
         use std::io::Write;
         let _ = std::io::stdout().write_all(&app.release_graphics());
         let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_OFF.as_bytes());
+        let _ = std::io::stdout().write_all(twig::input::KEYBOARD_OFF.as_bytes());
     }
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
     ratatui::restore();
     result
+}
+
+/// The contents of `keys.conf`, or nothing when there is none (or it isn't a sane file).
+fn read_keys_conf() -> String {
+    use std::io::Read;
+    let Some(path) = twig::keys::conf_path() else { return String::new() };
+    let Ok(file) = twig::image::open_regular(&path) else { return String::new() };
+    let mut text = String::new();
+    let _ = file.take(1024 * 1024).read_to_string(&mut text);
+    text
+}
+
+/// Sends `keys.conf` now and again whenever it changes. Its folder is created if missing, so
+/// a file written there later is noticed without a restart.
+fn watch_keys_conf<M: Send + 'static>(
+    tx: mpsc::Sender<M>,
+    wrap: fn(String) -> M,
+) -> Option<notify_debouncer_mini::Debouncer<notify_debouncer_mini::notify::RecommendedWatcher>> {
+    let _ = tx.send(wrap(read_keys_conf()));
+    let path = twig::keys::conf_path()?;
+    let dir = path.parent()?.to_path_buf();
+    let _ = std::fs::create_dir_all(&dir);
+    let mut debouncer = new_debouncer(Duration::from_millis(200), move |res: DebounceEventResult| {
+        if let Ok(DebouncedEventBatch::Events(events)) = res
+            && events.iter().any(|e| e.path.file_name() == path.file_name())
+        {
+            let _ = tx.send(wrap(read_keys_conf()));
+        }
+    })
+    .ok()?;
+    debouncer.watcher().watch(&dir, RecursiveMode::NonRecursive).ok()?;
+    Some(debouncer)
 }

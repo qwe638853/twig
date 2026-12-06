@@ -644,3 +644,25 @@ impl Viewer {
         self.app.set_cell_size(w, h);
     }
 }
+
+impl Tree {
+    /// `keys.conf` now reads `text`, as the runtime reports at start and on every change.
+    pub fn keys_conf(&mut self, text: &str) -> &mut Self {
+        self.send(Msg::KeysConf(text.to_string()))
+    }
+
+    /// Presses a key with modifiers.
+    pub fn press_with(&mut self, code: KeyCode, mods: KeyModifiers) -> &mut Self {
+        self.send(Msg::Input(Event::Key(KeyEvent::new(code, mods))))
+    }
+}
+
+impl Viewer {
+    pub fn keys_conf(&mut self, text: &str) -> &mut Self {
+        self.send(twig::viewer::Msg::KeysConf(text.to_string()))
+    }
+
+    pub fn press_with(&mut self, code: KeyCode, mods: KeyModifiers) -> &mut Self {
+        self.send(twig::viewer::Msg::Input(Event::Key(KeyEvent::new(code, mods))))
+    }
+}
