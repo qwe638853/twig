@@ -172,7 +172,11 @@ impl TreeApp {
 
     /// The followed terminal is now in `dir`: re-root if it left the project, then reveal and open it.
     fn followed_to(&mut self, dir: &Path) {
-        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        // Reports come from whatever the terminal prints, so only follow real local directories.
+        let Ok(dir) = dir.canonicalize() else { return };
+        if !dir.is_dir() {
+            return;
+        }
         if self.last_cwd.as_ref() == Some(&dir) {
             return;
         }

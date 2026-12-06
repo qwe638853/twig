@@ -131,3 +131,16 @@ fn the_same_directory_reported_again_does_not_move_the_selection() {
 
     assert_eq!(tree.selected(), "docs");
 }
+
+#[test]
+fn a_reported_directory_that_does_not_exist_is_ignored() {
+    let repo = Repo::new();
+    repo.write("a.txt", "");
+    let mut tree = Tree::open_following(repo.path());
+    let runs = tree.git_runs();
+
+    tree.terminal_cd(std::path::Path::new("/no/such/place/for/twig"));
+
+    assert_eq!(tree.rows(), vec!["a.txt"]);
+    assert_eq!(tree.git_runs(), runs, "no git runs for a made-up directory");
+}
