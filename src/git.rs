@@ -6,9 +6,12 @@ use std::process::Command;
 use crate::env::Env;
 
 /// A `git --no-optional-locks -C dir ...` command with twig's environment.
+///
+/// `core.fsmonitor` is forced off: a repository's own config could otherwise name a command
+/// that git runs on every status, and twig reads repositories it has no reason to trust.
 fn git(dir: &Path, env: &Env) -> Command {
     let mut cmd = Command::new("git");
-    cmd.arg("--no-optional-locks").arg("-C").arg(dir);
+    cmd.arg("--no-optional-locks").args(["-c", "core.fsmonitor=false"]).arg("-C").arg(dir);
     for (k, v) in env.git_vars() {
         cmd.env(k, v);
     }

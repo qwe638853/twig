@@ -298,3 +298,31 @@ fn header_names_the_project_in_capitals_and_the_branch() {
 
     assert_eq!(tree.header(), format!("{name} · main"));
 }
+
+#[test]
+fn never_runs_a_command_configured_by_the_repository() {
+    let repo = committed(&["a.txt"]);
+    let marker = repo.join("pwned");
+    let hook = repo.join("hook.sh");
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    repo.git(&["config", "core.fsmonitor", hook.to_str().unwrap()]);
+    repo.write("a.txt", "two\n");
+
+    let mut tree = Tree::open(repo.path());
+
+    assert_eq!(tree.colour_of("a.txt"), Color::Yellow, "status still works");
+    assert!(!marker.exists(), "the repository's fsmonitor command ran");
+}
+
+#[test]
+fn control_characters_in_names_are_drawn_harmlessly() {
+    let repo = Repo::new();
+    repo.write("evil\x1b]0;owned\x07name", "").write("two\nlines", "").write("rtl\u{202e}txt.exe", "");
+
+    let mut tree = Tree::open(repo.path());
+
+    let screen = tree.screen().join("\n");
+    assert!(!screen.contains('\x1b') && !screen.contains('\x07') && !screen.contains('\u{202e}'));
+    assert_eq!(tree.rows(), vec!["evil?]0;owned?name", "rtl?txt.exe", "two?lines"]);
+}

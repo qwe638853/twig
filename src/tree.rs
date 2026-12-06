@@ -233,7 +233,7 @@ impl TreeApp {
             .filter_map(Result::ok)
             .filter(|e| e.depth() == 1 && e.file_name() != ".git")
             .map(|e| Row {
-                name: e.file_name().to_string_lossy().into_owned(),
+                name: printable(&e.file_name().to_string_lossy()),
                 is_dir: e.path().is_dir(),
                 path: e.path().to_path_buf(),
                 depth,
@@ -254,7 +254,7 @@ impl TreeApp {
                 continue;
             }
             rows.push(Row {
-                name: first.as_os_str().to_string_lossy().into_owned(),
+                name: printable(&first.as_os_str().to_string_lossy()),
                 is_dir: path != deleted,
                 path,
                 depth,
@@ -265,10 +265,10 @@ impl TreeApp {
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
         let width = area.width as usize;
-        let mut header = self.root.file_name().map(|n| n.to_string_lossy().to_uppercase()).unwrap_or_default();
+        let mut header = self.root.file_name().map(|n| printable(&n.to_string_lossy().to_uppercase())).unwrap_or_default();
         if let Some(branch) = &self.git.branch {
             header.push_str(" · ");
-            header.push_str(branch);
+            header.push_str(&printable(branch));
         }
         let mut lines = vec![Line::from(header)];
         self.height = area.height.saturating_sub(1) as usize;
@@ -315,4 +315,16 @@ fn style_for(kind: Kind) -> Style {
         Kind::Deleted => s.fg(Color::Red).add_modifier(Modifier::CROSSED_OUT),
         Kind::Conflict => s.fg(Color::LightRed).add_modifier(Modifier::BOLD),
     }
+}
+
+/// `s` with control characters and bidirectional overrides replaced by `?`, so a file name
+/// can never send escape sequences to the terminal or reorder what is drawn around it.
+fn printable(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            c if c.is_control() => '?',
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '?',
+            c => c,
+        })
+        .collect()
 }
