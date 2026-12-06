@@ -18,6 +18,10 @@ pub enum Msg {
     Input(Event),
     FsChanged(Vec<PathBuf>),
     Git(Snapshot),
+    /// The followed terminal's working directory changed.
+    FollowedCwd(PathBuf),
+    /// The followed terminal went away.
+    FollowedClosed,
 }
 
 /// Work the tree asks its runtime to do.
@@ -25,12 +29,15 @@ pub enum Msg {
 pub enum Effect {
     /// Read the git status of the repository containing this directory.
     RefreshGit(PathBuf),
+    /// Watch this directory (recursively) for changes instead of the previous one.
+    Watch(PathBuf),
 }
 
 /// Runs one effect to completion and returns the message carrying its result.
 pub fn run_effect(effect: Effect, env: &Env) -> Option<Msg> {
     match effect {
         Effect::RefreshGit(root) => Some(Msg::Git(git::snapshot(&root, env))),
+        Effect::Watch(_) => None,
     }
 }
 
@@ -55,18 +62,32 @@ pub struct TreeApp {
     /// The project root's own ignore rules, used to skip git runs for changes in ignored paths.
     ignores: ignore::gitignore::Gitignore,
     effects: Vec<Effect>,
+    /// Whether there is a followed terminal, and whether its directory changes move the tree.
+    has_terminal: bool,
+    following: bool,
+    /// The followed terminal's last known directory; reports of the same one are ignored.
+    last_cwd: Option<PathBuf>,
+    /// A message on the bottom line, kept until another replaces it.
+    message: Option<String>,
     quit: bool,
 }
 
 impl TreeApp {
     pub fn new(start: &Path, env: &Env) -> Self {
         let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
-        let root = crate::git::toplevel(&start, env).unwrap_or(start);
-        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), quit: false };
+        let root = crate::git::toplevel(&start, env).unwrap_or_else(|| start.clone());
+        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), has_terminal: false, following: false, last_cwd: Some(start), message: None, quit: false };
         app.load_ignores();
         app.rebuild();
         app.refresh_git();
         app
+    }
+
+    /// Makes the tree track the followed terminal's directory.
+    pub fn following(mut self) -> Self {
+        self.has_terminal = true;
+        self.following = true;
+        self
     }
 
     pub fn handle(&mut self, msg: Msg) {
@@ -77,7 +98,13 @@ impl TreeApp {
                 self.rebuild();
             }
             Msg::FsChanged(paths) => self.fs_changed(&paths),
-            Msg::Input(_) => {}
+            Msg::FollowedCwd(dir) if self.following => self.followed_to(&dir),
+            Msg::FollowedClosed => {
+                self.has_terminal = false;
+                self.following = false;
+                self.message = Some("followed terminal closed".into());
+            }
+            Msg::FollowedCwd(_) | Msg::Input(_) => {}
         }
     }
 
@@ -92,6 +119,9 @@ impl TreeApp {
             KeyCode::Char('g') | KeyCode::Home => self.sel = 0,
             KeyCode::Char('G') | KeyCode::End => self.sel = self.rows.len().saturating_sub(1),
             KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('f') if self.has_terminal => self.following = !self.following,
+            KeyCode::Char('u') => self.root_up(),
+            KeyCode::Char('C') => self.root_here(),
             KeyCode::Char('r') => {
                 self.load_ignores();
                 self.rebuild();
@@ -138,6 +168,71 @@ impl TreeApp {
             return rel.file_name().is_some_and(|n| n == "index" || n == "HEAD") && rel.components().count() == 2;
         }
         !self.ignores.matched_path_or_any_parents(path, path.is_dir()).is_ignore()
+    }
+
+    /// The followed terminal is now in `dir`: re-root if it left the project, then reveal and open it.
+    fn followed_to(&mut self, dir: &Path) {
+        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        if self.last_cwd.as_ref() == Some(&dir) {
+            return;
+        }
+        self.last_cwd = Some(dir.clone());
+        if !dir.starts_with(&self.root) {
+            let root = git::toplevel(&dir, &self.env).unwrap_or_else(|| dir.clone());
+            self.set_root(root);
+        }
+        if dir != self.root {
+            self.expanded.insert(dir.clone());
+        }
+        self.reveal(&dir);
+    }
+
+    fn root_up(&mut self) {
+        let old = self.root.clone();
+        if let Some(parent) = old.parent() {
+            self.set_root(parent.to_path_buf());
+            self.reveal(&old);
+        }
+    }
+
+    /// Roots the tree at the selected folder, or at the selected file's folder.
+    fn root_here(&mut self) {
+        let Some(row) = self.selected_row() else { return };
+        let (root, select) = if row.is_dir {
+            (row.path.clone(), None)
+        } else {
+            (row.path.parent().map_or_else(|| self.root.clone(), Path::to_path_buf), Some(row.path.clone()))
+        };
+        if root != self.root {
+            self.set_root(root);
+        }
+        if let Some(path) = select {
+            self.reveal(&path);
+        }
+    }
+
+    /// Makes `root` the project root, starting from a fresh tree there.
+    fn set_root(&mut self, root: PathBuf) {
+        self.root = root;
+        self.expanded.clear();
+        self.git = Snapshot::default();
+        self.sel = 0;
+        self.offset = 0;
+        self.load_ignores();
+        self.rebuild();
+        self.refresh_git();
+        self.effects.push(Effect::Watch(self.root.clone()));
+    }
+
+    /// Expands every folder between the project root and `path`, then selects `path`.
+    fn reveal(&mut self, path: &Path) {
+        for dir in path.ancestors().skip(1).take_while(|d| d.starts_with(&self.root) && *d != self.root) {
+            self.expanded.insert(dir.to_path_buf());
+        }
+        self.rebuild();
+        if let Some(i) = self.rows.iter().position(|r| r.path == path) {
+            self.sel = i;
+        }
     }
 
     fn selected_row(&self) -> Option<&Row> {
@@ -196,6 +291,11 @@ impl TreeApp {
 
     pub fn take_effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.effects)
+    }
+
+    /// The message on the bottom line, if any.
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
     }
 
     pub fn should_quit(&self) -> bool {
@@ -270,8 +370,12 @@ impl TreeApp {
             header.push_str(" · ");
             header.push_str(&printable(branch));
         }
+        if self.has_terminal && !self.following {
+            header.push_str(" · paused");
+        }
         let mut lines = vec![Line::from(header)];
-        self.height = area.height.saturating_sub(1) as usize;
+        let footer = usize::from(self.message.is_some());
+        self.height = (area.height as usize).saturating_sub(1 + footer);
         if self.sel < self.offset {
             self.offset = self.sel;
         } else if self.height > 0 && self.sel >= self.offset + self.height {
@@ -301,6 +405,10 @@ impl TreeApp {
                 line = line.style(Style::new().add_modifier(Modifier::REVERSED));
             }
             lines.push(line);
+        }
+        if let Some(msg) = &self.message {
+            lines.resize(area.height.saturating_sub(1) as usize, Line::default());
+            lines.push(Line::styled(printable(msg), Style::new().fg(Color::DarkGray)));
         }
         frame.render_widget(Paragraph::new(lines), area);
     }

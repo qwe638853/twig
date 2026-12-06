@@ -13,7 +13,7 @@ The directory shown at the top of the tree: the git toplevel of the followed ter
 _Avoid_: Workspace, base dir
 
 **Followed terminal**:
-The Rex terminal whose working directory the tree tracks; when it changes directory, the tree reveals that directory, and re-roots if it left the project root.
+The Rex terminal whose working directory the tree tracks; when it changes directory, the tree reveals and opens that directory, and re-roots if it left the project root.
 _Avoid_: Anchor, source terminal, parent pane
 
 **Reveal**:

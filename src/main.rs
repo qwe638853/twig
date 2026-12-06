@@ -34,13 +34,12 @@ fn main() -> ExitCode {
     }
     let mut dir = None;
     let mut width = None;
+    let mut follow = None;
     let mut rest = args[1..].iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             // The pane to follow; used from ticket 03 on.
-            "--follow" => {
-                rest.next();
-            }
+            "--follow" => follow = rest.next().cloned(),
             "--width" => width = rest.next().and_then(|w| w.parse::<f64>().ok()).filter(|w| (0.05..=0.95).contains(w)),
             s if s.starts_with('-') => {
                 eprintln!("twig: unknown option {s}\n{USAGE}");
@@ -53,7 +52,7 @@ fn main() -> ExitCode {
     if let Some(ratio) = width {
         settle_width(ratio);
     }
-    match run_tree(&dir) {
+    match run_tree(&dir, follow.as_deref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("twig: {e}");
@@ -62,10 +61,18 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_tree(dir: &std::path::Path) -> std::io::Result<()> {
+fn run_tree(dir: &std::path::Path, follow: Option<&str>) -> std::io::Result<()> {
     let env = Env::from_user();
     let (tx, rx) = mpsc::channel::<Msg>();
     let mut app = TreeApp::new(dir, &env);
+    // Kept alive for the life of the tree; dropping it stops `rex events`.
+    let _follower = match follow {
+        Some(block) => {
+            app = app.following();
+            twig::rex::follow(block, tx.clone()).ok()
+        }
+        None => None,
+    };
 
     // Keyboard, mouse and resize events.
     let input_tx = tx.clone();
@@ -96,12 +103,13 @@ fn run_tree(dir: &std::path::Path) -> std::io::Result<()> {
 
     // File-system events, debounced. Kept alive for the life of the tree.
     let fs_tx = tx.clone();
-    let watch_root = app.root().to_path_buf();
+    let watched = std::sync::Arc::new(std::sync::Mutex::new(app.root().to_path_buf()));
+    let watch_root = watched.clone();
     let mut watcher = new_debouncer(Duration::from_millis(250), move |res: DebounceEventResult| {
         let paths: Vec<PathBuf> = match res {
             Ok(DebouncedEventBatch::Events(events)) => events.into_iter().map(|e| e.path).collect(),
             // The OS dropped events: treat the whole root as changed.
-            Ok(DebouncedEventBatch::Rescan) => vec![watch_root.clone()],
+            Ok(DebouncedEventBatch::Rescan) => vec![watch_root.lock().map(|r| r.clone()).unwrap_or_default()],
             Ok(_) | Err(_) => return,
         };
         if !paths.is_empty() {
@@ -118,6 +126,13 @@ fn run_tree(dir: &std::path::Path) -> std::io::Result<()> {
                 match effect {
                     Effect::RefreshGit(root) => {
                         let _ = git_tx.send(root);
+                    }
+                    Effect::Watch(root) => {
+                        if let Ok(mut current) = watched.lock() {
+                            let _ = watcher.watcher().unwatch(&current);
+                            let _ = watcher.watcher().watch(&root, RecursiveMode::Recursive);
+                            *current = root;
+                        }
                     }
                 }
             }

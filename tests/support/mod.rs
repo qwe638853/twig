@@ -87,6 +87,7 @@ pub struct Tree {
     app: TreeApp,
     env: Env,
     git_runs: usize,
+    watched: Option<PathBuf>,
     terminal: Terminal<TestBackend>,
 }
 
@@ -96,9 +97,17 @@ impl Tree {
     }
 
     pub fn open_sized(dir: &Path, width: u16, height: u16) -> Self {
+        Self::build(TreeApp::new(dir, &isolated_env()), width, height)
+    }
+
+    /// A tree that follows a terminal, as when opened from Rex with `--follow`.
+    pub fn open_following(dir: &Path) -> Self {
+        Self::build(TreeApp::new(dir, &isolated_env()).following(), 40, 20)
+    }
+
+    fn build(app: TreeApp, width: u16, height: u16) -> Self {
         let env = isolated_env();
-        let app = TreeApp::new(dir, &env);
-        let mut tree = Tree { app, env, git_runs: 0, terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
+        let mut tree = Tree { app, env, git_runs: 0, watched: None, terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
         tree.settle();
         tree.screen(); // the runtime draws once before any input arrives
         tree
@@ -112,8 +121,9 @@ impl Tree {
                 break;
             }
             for e in effects {
-                if matches!(e, twig::tree::Effect::RefreshGit(_)) {
-                    self.git_runs += 1;
+                match &e {
+                    twig::tree::Effect::RefreshGit(_) => self.git_runs += 1,
+                    twig::tree::Effect::Watch(root) => self.watched = Some(root.clone()),
                 }
                 if let Some(msg) = twig::tree::run_effect(e, &self.env) {
                     self.app.handle(msg);
@@ -163,9 +173,29 @@ impl Tree {
         self.send(Msg::FsChanged(paths.to_vec()))
     }
 
+    /// The directory the tree last asked its runtime to watch.
+    pub fn watched(&self) -> Option<&Path> {
+        self.watched.as_deref()
+    }
+
     /// How many times the tree has asked for git status so far.
     pub fn git_runs(&self) -> usize {
         self.git_runs
+    }
+
+    /// The followed terminal changed directory.
+    pub fn terminal_cd(&mut self, dir: &Path) -> &mut Self {
+        self.send(Msg::FollowedCwd(dir.to_path_buf()))
+    }
+
+    /// The followed terminal was closed.
+    pub fn terminal_closed(&mut self) -> &mut Self {
+        self.send(Msg::FollowedClosed)
+    }
+
+    /// The bottom line of the pane, where messages appear.
+    pub fn status_line(&mut self) -> String {
+        self.screen().last().cloned().unwrap_or_default().trim().to_string()
     }
 
     pub fn quit_requested(&self) -> bool {
@@ -187,7 +217,11 @@ impl Tree {
 
     /// The tree's rows as drawn: every non-empty line below the header, trimmed.
     pub fn full_rows(&mut self) -> Vec<String> {
-        self.screen().into_iter().skip(1).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+        let mut lines = self.screen();
+        if self.app.message().is_some() {
+            lines.pop();
+        }
+        lines.into_iter().skip(1).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
     }
 
     /// The tree's rows without their right-edge columns: the folder arrow and the name.

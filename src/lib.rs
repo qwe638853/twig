@@ -2,5 +2,6 @@
 
 pub mod env;
 pub mod git;
+pub mod rex;
 pub mod setup;
 pub mod tree;
