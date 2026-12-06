@@ -461,6 +461,10 @@ fn run_viewer(theme: Option<String>) -> std::io::Result<()> {
                     Effect::Edit(path, line) => {
                         // Take the terminal back from the input reader, hand it to the editor,
                         // then set everything up again and show the file as the editor left it.
+                        {
+                            use std::io::Write;
+                            let _ = std::io::stdout().write_all(&app.release_graphics());
+                        }
                         // SAFETY: writing one byte from a one-byte buffer to our own pipe.
                         unsafe { libc::write(pause_w, b"p".as_ptr().cast(), 1) };
                         let _ = paused_rx.recv();
@@ -489,7 +493,20 @@ fn run_viewer(theme: Option<String>) -> std::io::Result<()> {
                     }
                 }
             }
+            if let Ok(size) = ratatui::crossterm::terminal::window_size()
+                && size.columns > 0
+                && size.rows > 0
+            {
+                app.set_cell_size(u32::from(size.width / size.columns), u32::from(size.height / size.rows));
+            }
             terminal.draw(|f| app.draw(f))?;
+            let graphics = app.take_graphics();
+            if !graphics.is_empty() {
+                use std::io::Write;
+                let mut out = std::io::stdout();
+                let _ = out.write_all(&graphics);
+                let _ = out.flush();
+            }
             let Ok(msg) = rx.recv() else { return Ok(()) };
             app.handle(msg);
             while let Ok(msg) = rx.try_recv() {
@@ -502,6 +519,7 @@ fn run_viewer(theme: Option<String>) -> std::io::Result<()> {
     })();
     {
         use std::io::Write;
+        let _ = std::io::stdout().write_all(&app.release_graphics());
         let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_OFF.as_bytes());
     }
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture);

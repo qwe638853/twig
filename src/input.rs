@@ -65,6 +65,8 @@ fn one(b: &[u8], more: bool) -> Step {
                     Some(&c) => Step::Done(ss3(c), 3),
                 },
                 0x1b => Step::Done(key(KeyCode::Esc, none), 1),
+                // APC (kitty graphics replies) and OSC strings end with ST or BEL; none are keys.
+                b'_' | b']' | b'P' => string_sequence(b),
                 _ => match one(&b[1..], more) {
                     // Alt plus whatever follows.
                     Step::Done(Some(Input::Event(Event::Key(mut k))), used) => {
@@ -84,6 +86,19 @@ fn one(b: &[u8], more: bool) -> Step {
         0x1c..=0x1f => Step::Done(None, 1),
         _ => utf8(b),
     }
+}
+
+/// An APC, OSC or DCS string: dropped whole once its terminator (ST or BEL) arrives.
+fn string_sequence(b: &[u8]) -> Step {
+    for i in 2..b.len() {
+        if b[i] == 0x07 {
+            return Step::Done(None, i + 1);
+        }
+        if b[i] == 0x1b && b.get(i + 1) == Some(&b'\\') {
+            return Step::Done(None, i + 2);
+        }
+    }
+    if b.len() > 4096 { Step::Done(None, b.len()) } else { Step::Wait }
 }
 
 fn utf8(b: &[u8]) -> Step {
@@ -301,5 +316,12 @@ mod tests {
         assert_eq!(parse("\u{e9}".as_bytes()[..1].as_ref(), false).1, 0, "keeps half a character");
         assert_eq!(keys(b"\x1b[?1;2cj"), vec![k(KeyCode::Char('j'), KeyModifiers::NONE)]);
         assert_eq!(keys(b"\x1b[200~"), vec![]);
+    }
+
+    #[test]
+    fn terminal_strings_are_not_keys() {
+        assert_eq!(keys(b"\x1b_Gi=1;OK\x1b\\j"), vec![k(KeyCode::Char('j'), KeyModifiers::NONE)]);
+        assert_eq!(keys(b"\x1b]11;rgb:0000/0000/0000\x07k"), vec![k(KeyCode::Char('k'), KeyModifiers::NONE)]);
+        assert_eq!(parse(b"\x1b_Gi=1;O", false).1, 0, "waits for the end of the string");
     }
 }

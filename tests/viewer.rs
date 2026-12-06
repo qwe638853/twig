@@ -164,14 +164,14 @@ fn a_line_past_the_end_goes_to_the_end() {
 #[test]
 fn binary_files_say_so_instead_of_dumping_bytes() {
     let dir = Repo::plain();
-    std::fs::write(dir.join("logo.png"), [0x89, b'P', b'N', b'G', 0, 0, 0, 13].repeat(300)).unwrap();
+    std::fs::write(dir.join("blob.bin"), [0x89, b'P', b'N', b'G', 0, 0, 0, 13].repeat(300)).unwrap();
     let mut v = Viewer::new(60, 10);
 
-    v.open(&dir.join("logo.png"));
+    v.open(&dir.join("blob.bin"));
 
     assert_eq!(v.body(), vec!["binary file, 2.3 KB — press O to open"]);
     v.press("O");
-    assert_eq!(v.effects().last(), Some(&Effect::OpenDefault(dir.join("logo.png"))));
+    assert_eq!(v.effects().last(), Some(&Effect::OpenDefault(dir.join("blob.bin"))));
 }
 
 #[test]

@@ -48,12 +48,18 @@ pub enum Effect {
 enum Body {
     Text { lines: Vec<String>, truncated: bool },
     Binary { size: u64 },
+    /// An image as PNG, with its size in pixels.
+    Image { png: Vec<u8>, w: u32, h: u32 },
+    /// An image that can't be drawn, and why.
+    NoImage(String),
     Unreadable(String),
 }
 
 struct Tab {
     path: PathBuf,
     body: Body,
+    /// Counts loads, so a reloaded image is drawn again.
+    generation: u64,
     /// Gutter marks against the baseline, by line.
     marks: Vec<Option<LineMark>>,
     /// Highlighting, worked out as far as it has been looked at; `None` for plain text.
@@ -77,11 +83,12 @@ struct Tab {
 }
 
 impl Tab {
-    fn load(path: PathBuf) -> Self {
-        let body = read_body(&path);
+    fn load(path: PathBuf, convert: crate::image::Converter) -> Self {
+        let body = read_body(&path, convert);
         let markdown = is_markdown(&path) && matches!(body, Body::Text { truncated: false, .. });
         Tab {
             body,
+            generation: 0,
             path,
             markdown,
             rendered: None,
@@ -119,7 +126,10 @@ impl Tab {
     }
 }
 
-fn read_body(path: &Path) -> Body {
+fn read_body(path: &Path, convert: crate::image::Converter) -> Body {
+    if crate::image::is_image(path) {
+        return read_image(path, convert);
+    }
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Body::Unreadable("deleted".into()),
@@ -145,6 +155,29 @@ fn read_body(path: &Path) -> Body {
         lines.pop();
     }
     Body::Text { lines, truncated }
+}
+
+fn read_image(path: &Path, convert: crate::image::Converter) -> Body {
+    let size = match std::fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Body::Unreadable("deleted".into()),
+        Err(e) => return Body::Unreadable(e.to_string()),
+    };
+    if size > crate::image::MAX_IMAGE {
+        return Body::NoImage(format!("{} is too big to draw here", human_size(size)));
+    }
+    let png = match std::fs::read(path) {
+        Ok(bytes) if crate::image::png_size(&bytes).is_some() => bytes,
+        Ok(_) => match convert(path) {
+            Ok(png) => png,
+            Err(why) => return Body::NoImage(why),
+        },
+        Err(e) => return Body::Unreadable(e.to_string()),
+    };
+    match crate::image::png_size(&png) {
+        Some((w, h)) => Body::Image { png, w, h },
+        None => Body::NoImage("not a readable image".into()),
+    }
 }
 
 fn is_markdown(path: &Path) -> bool {
@@ -188,6 +221,14 @@ pub struct ViewerApp {
     hit: Option<usize>,
     /// A note for the bottom line, until the next key.
     message: Option<String>,
+    /// Turns non-PNG images into PNG.
+    convert: crate::image::Converter,
+    /// A cell's size in pixels, for fitting images.
+    cell_px: (u32, u32),
+    /// Kitty graphics bytes to write after the frame is drawn.
+    graphics: Vec<u8>,
+    /// The image on screen: which load of which file, where, and how big.
+    placed: Option<(PathBuf, u64, u16, u16, u16, u16)>,
     quit: bool,
 }
 
@@ -210,8 +251,40 @@ impl ViewerApp {
             search: None,
             hit: None,
             message: None,
+            convert: crate::image::convert_to_png,
+            cell_px: (8, 16),
+            graphics: Vec::new(),
+            placed: None,
             quit: false,
         }
+    }
+
+    /// Converts non-PNG images with `convert`.
+    pub fn with_converter(mut self, convert: crate::image::Converter) -> Self {
+        self.convert = convert;
+        self
+    }
+
+    /// The terminal's cell size in pixels, for fitting images.
+    pub fn set_cell_size(&mut self, w: u32, h: u32) {
+        if w > 0 && h > 0 {
+            self.cell_px = (w, h);
+        }
+    }
+
+    /// Kitty graphics bytes to write to the terminal now that a frame has been drawn.
+    pub fn take_graphics(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.graphics)
+    }
+
+    /// Takes the image off the screen (before the editor runs, or on exit); it is drawn
+    /// again with the next frame.
+    pub fn release_graphics(&mut self) -> Vec<u8> {
+        let mut out = std::mem::take(&mut self.graphics);
+        if self.placed.take().is_some() {
+            out.extend(crate::image::delete());
+        }
+        out
     }
 
     /// Uses the bundled theme `name` whatever the scheme.
@@ -256,7 +329,7 @@ impl ViewerApp {
         match self.tabs.iter().position(|t| t.path == path) {
             Some(i) => self.active = i,
             None => {
-                let mut tab = Tab::load(path);
+                let mut tab = Tab::load(path, self.convert);
                 tab.marks = self.marks_for(&tab);
                 self.tabs.push(tab);
                 self.active = self.tabs.len() - 1;
@@ -376,8 +449,10 @@ impl ViewerApp {
             if !paths.contains(&self.tabs[i].path) {
                 continue;
             }
+            let convert = self.convert;
             let tab = &mut self.tabs[i];
-            tab.body = read_body(&tab.path);
+            tab.body = read_body(&tab.path, convert);
+            tab.generation += 1;
             tab.highlight = None;
             tab.rendered = None;
             tab.markdown &= matches!(tab.body, Body::Text { truncated: false, .. });
@@ -628,6 +703,12 @@ impl ViewerApp {
         if footer.is_some() || self.tabs.get(self.active).is_some_and(|t| matches!(t.body, Body::Text { truncated: true, .. }) && !t.diff_mode) {
             self.height = self.height.saturating_sub(1);
         }
+        // An image placed earlier goes when something else is shown.
+        let showing_image = self.tabs.get(self.active).is_some_and(|t| !t.diff_mode && matches!(t.body, Body::Image { .. }));
+        if !showing_image && self.placed.take().is_some() {
+            self.graphics.extend(crate::image::delete());
+        }
+        let cell_px = self.cell_px;
         let Some(tab) = self.tabs.get_mut(self.active) else {
             lines.push(Line::styled("no file open", Style::new().fg(Color::DarkGray)));
             frame.render_widget(Paragraph::new(lines), area);
@@ -659,7 +740,8 @@ impl ViewerApp {
         }
         if let (true, Some((_, drawn, plain))) = (tab.markdown, &tab.rendered) {
             for (i, line) in drawn.iter().enumerate().skip(tab.scroll).take(self.height) {
-                let mut cells: Vec<(Style, char)> = line.iter().flat_map(|(st, s)| s.chars().map(move |c| (*st, c))).collect();
+                // printable again: whatever the renderer missed never reaches the terminal.
+                let mut cells: Vec<(Style, char)> = line.iter().flat_map(|(st, s)| printable(s).chars().map(move |c| (*st, c)).collect::<Vec<_>>()).collect();
                 if let Some(q) = &query {
                     overlay_hits(&mut cells, &find_in(&plain[i], q), hit == Some(i));
                 }
@@ -727,6 +809,22 @@ impl ViewerApp {
             }
             Body::Binary { size } => {
                 lines.push(Line::styled(format!("binary file, {} — press O to open", human_size(*size)), dim));
+            }
+            Body::Image { png, w, h } => {
+                let rows = (area.height as usize).saturating_sub(2) as u16; // the strip and the caption
+                let (c, r) = crate::image::fit(*w, *h, area.width, rows, cell_px);
+                let key = (tab.path.clone(), tab.generation, 0, 1, c, r);
+                if self.placed.as_ref() != Some(&key) {
+                    if self.placed.is_some() {
+                        self.graphics.extend(crate::image::delete());
+                    }
+                    self.graphics.extend(crate::image::place(png, 0, 1, c, r));
+                    self.placed = Some(key);
+                }
+                footer = footer.or_else(|| Some(Line::styled(format!("{}×{} — press O to open", w, h), dim)));
+            }
+            Body::NoImage(why) => {
+                lines.push(Line::styled(format!("can't render this image: {} — press O to open", printable(why)), dim));
             }
             Body::Unreadable(why) => {
                 lines.push(Line::styled(format!("can't show {}: {}", printable(&tab.name()), printable(why)), dim));

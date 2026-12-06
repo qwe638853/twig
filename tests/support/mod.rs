@@ -415,11 +415,14 @@ pub struct Viewer {
     app: twig::viewer::ViewerApp,
     terminal: Terminal<TestBackend>,
     effects: Vec<twig::viewer::Effect>,
+    /// Kitty graphics bytes written since the last `graphics()`.
+    graphics: Vec<u8>,
 }
 
 impl Viewer {
     pub fn new(width: u16, height: u16) -> Self {
-        let mut v = Viewer { app: twig::viewer::ViewerApp::new(&isolated_env()), terminal: Terminal::new(TestBackend::new(width, height)).unwrap(), effects: Vec::new() };
+        let app = twig::viewer::ViewerApp::new(&isolated_env()).with_converter(twig::image::no_converter);
+        let mut v = Viewer { app, terminal: Terminal::new(TestBackend::new(width, height)).unwrap(), effects: Vec::new(), graphics: Vec::new() };
         v.screen();
         v
     }
@@ -482,10 +485,21 @@ impl Viewer {
     /// Every line of the pane, right-trimmed.
     pub fn screen(&mut self) -> Vec<String> {
         self.terminal.draw(|f| self.app.draw(f)).unwrap();
+        self.graphics.extend(self.app.take_graphics());
         let buf = self.terminal.backend().buffer();
         (0..buf.area.height)
             .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().trim_end().to_string())
             .collect()
+    }
+
+    /// The kitty graphics bytes written since the last call, as text.
+    pub fn graphics(&mut self) -> String {
+        String::from_utf8(std::mem::take(&mut self.graphics)).unwrap()
+    }
+
+    /// What the runtime writes when the viewer closes or hands over to the editor.
+    pub fn release_graphics(&mut self) -> String {
+        String::from_utf8(self.app.release_graphics()).unwrap()
     }
 
     /// The viewer-tab strip.
@@ -537,7 +551,7 @@ impl Viewer {
     /// A viewer that uses the bundled theme `name` whatever the scheme.
     pub fn themed(width: u16, height: u16, name: &str) -> Self {
         let app = twig::viewer::ViewerApp::new(&isolated_env()).with_theme(Some(name.to_string()));
-        let mut v = Viewer { app, terminal: Terminal::new(TestBackend::new(width, height)).unwrap(), effects: Vec::new() };
+        let mut v = Viewer { app, terminal: Terminal::new(TestBackend::new(width, height)).unwrap(), effects: Vec::new(), graphics: Vec::new() };
         v.screen();
         v
     }
@@ -622,5 +636,11 @@ impl Viewer {
     /// The bottom line of the pane.
     pub fn status_line(&mut self) -> String {
         self.screen().last().cloned().unwrap_or_default().trim().to_string()
+    }
+}
+
+impl Viewer {
+    pub fn set_cell_size(&mut self, w: u32, h: u32) {
+        self.app.set_cell_size(w, h);
     }
 }
