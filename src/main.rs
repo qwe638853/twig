@@ -73,7 +73,7 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool) -> std::io:
     // Kept alive for the life of the tree; dropping it stops `rex events`.
     let _follower = match follow {
         Some(block) => {
-            app = app.following();
+            app = app.following(block);
             twig::rex::follow(block, tx.clone()).ok()
         }
         None => None,
@@ -126,6 +126,7 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool) -> std::io:
     watcher.watcher().watch(app.root(), RecursiveMode::Recursive).map_err(std::io::Error::other)?;
 
     let mut terminal = ratatui::init();
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
     let result = (|| -> std::io::Result<()> {
         loop {
             for effect in app.take_effects() {
@@ -145,6 +146,16 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool) -> std::io:
                     }
                     // The viewer arrives with ticket 08.
                     Effect::Open(..) => {}
+                    Effect::SendText(block, text) => {
+                        thread::spawn(move || twig::actions::send_text(&block, &text));
+                    }
+                    Effect::Copy(text) => twig::actions::copy(&text, &mut std::io::stdout()),
+                    Effect::ShowInFileManager(path) => {
+                        thread::spawn(move || twig::actions::show_in_file_manager(&path));
+                    }
+                    Effect::OpenDefault(path) => {
+                        thread::spawn(move || twig::actions::open_default(&path));
+                    }
                     Effect::Watch(root) => {
                         if let Ok(mut current) = watched.lock() {
                             let _ = watcher.watcher().unwatch(&current);
@@ -165,6 +176,7 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool) -> std::io:
             }
         }
     })();
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
     ratatui::restore();
     result
 }

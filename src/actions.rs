@@ -1,0 +1,126 @@
+//! Acting on a file outside twig: typing its path into a terminal, the clipboard, the file
+//! manager and the default application. The pure parts (quoting, OSC 52) are tested directly.
+
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// `path` as one shell word: bare when every character is safe, otherwise single-quoted.
+pub fn shell_quote(path: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "_-./,:@%+=".contains(c);
+    if !path.is_empty() && path.chars().all(safe) {
+        return path.to_string();
+    }
+    format!("'{}'", path.replace('\'', r"'\''"))
+}
+
+/// The OSC 52 sequence that asks the terminal to put `text` on the system clipboard.
+pub fn osc52(text: &str) -> String {
+    format!("\x1b]52;c;{}\x07", base64(text.as_bytes()))
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Types `text` into Rex pane `block` without pressing Enter; focus doesn't move.
+pub fn send_text(block: &str, text: &str) -> bool {
+    // Through stdin, so a text starting with `-` can't be read as an option.
+    pipe(Command::new("rex").args(["send", "-b", block]), text)
+}
+
+/// Puts `text` on the clipboard through the first clipboard tool present, and always also
+/// through OSC 52 written to `terminal`, which reaches the local clipboard from a remote server.
+pub fn copy(text: &str, terminal: &mut impl Write) {
+    let tools: &[&[&str]] = if cfg!(target_os = "macos") {
+        &[&["pbcopy"]]
+    } else {
+        &[&["wl-copy"], &["xclip", "-selection", "clipboard"]]
+    };
+    for tool in tools {
+        if pipe(Command::new(tool[0]).args(&tool[1..]), text) {
+            break;
+        }
+    }
+    let _ = terminal.write_all(osc52(text).as_bytes());
+    let _ = terminal.flush();
+}
+
+/// Shows `path` in the file manager, selected where the file manager can do that.
+pub fn show_in_file_manager(path: &Path) {
+    if cfg!(target_os = "macos") {
+        quiet(Command::new("open").arg("-R").arg(path));
+        return;
+    }
+    let url = format!("file://{}", percent_encode(&path.to_string_lossy()));
+    let shown = quiet(
+        Command::new("dbus-send")
+            .args(["--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "--type=method_call"])
+            .args(["/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"])
+            .arg(format!("array:string:{url}"))
+            .arg("string:"),
+    );
+    if !shown && let Some(parent) = path.parent() {
+        quiet(Command::new("xdg-open").arg(parent));
+    }
+}
+
+/// Opens `path` with the system's default application.
+pub fn open_default(path: &Path) {
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    quiet(Command::new(opener).arg(path));
+}
+
+fn percent_encode(path: &str) -> String {
+    path.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Runs `cmd` with no output reaching the tree's screen; whether it succeeded.
+fn quiet(cmd: &mut Command) -> bool {
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// Runs `cmd` with `text` on its stdin; whether it succeeded.
+fn pipe(cmd: &mut Command, text: &str) -> bool {
+    let Ok(mut child) = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    child.wait().is_ok_and(|s| s.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_the_rfc_vectors() {
+        for (input, want) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64(input.as_bytes()), want);
+        }
+    }
+
+    #[test]
+    fn percent_encodes_everything_but_unreserved_path_characters() {
+        assert_eq!(percent_encode("/tmp/a b/ü#.txt"), "/tmp/a%20b/%C3%BC%23.txt");
+    }
+}

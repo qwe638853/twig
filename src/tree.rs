@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -39,6 +39,12 @@ pub enum Effect {
     ListFiles(PathBuf),
     /// Open this file in the viewer, at a line if one was asked for.
     Open(PathBuf, Option<u32>),
+    /// Type this text into Rex pane `.0` without pressing Enter.
+    SendText(String, String),
+    /// Put this text on the clipboard.
+    Copy(String),
+    ShowInFileManager(PathBuf),
+    OpenDefault(PathBuf),
 }
 
 /// Runs one effect to completion and returns the message carrying its result.
@@ -49,7 +55,7 @@ pub fn run_effect(effect: Effect, env: &Env, lines: &mut git::LineCache) -> Opti
             let files = finder::list_files(&root, env);
             Some(Msg::Files(root, files))
         }
-        Effect::Watch(_) | Effect::Open(..) => None,
+        Effect::Watch(_) | Effect::Open(..) | Effect::SendText(..) | Effect::Copy(_) | Effect::ShowInFileManager(_) | Effect::OpenDefault(_) => None,
     }
 }
 
@@ -80,8 +86,8 @@ pub struct TreeApp {
     /// The project root's own ignore rules, used to skip git runs for changes in ignored paths.
     ignores: ignore::gitignore::Gitignore,
     effects: Vec<Effect>,
-    /// Whether there is a followed terminal, and whether its directory changes move the tree.
-    has_terminal: bool,
+    /// The followed terminal's Rex pane while it is open, and whether its directory changes move the tree.
+    terminal: Option<String>,
     following: bool,
     /// The followed terminal's last known directory; reports of the same one are ignored.
     last_cwd: Option<PathBuf>,
@@ -96,7 +102,7 @@ impl TreeApp {
     pub fn new(start: &Path, env: &Env) -> Self {
         let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
         let root = crate::git::toplevel(&start, env).unwrap_or_else(|| start.clone());
-        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), show_counts: true, against: Against::Head, changes_only: false, ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), has_terminal: false, following: false, last_cwd: Some(start), finder: None, message: None, quit: false };
+        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), show_counts: true, against: Against::Head, changes_only: false, ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), terminal: None, following: false, last_cwd: Some(start), finder: None, message: None, quit: false };
         app.load_ignores();
         app.rebuild();
         app.refresh_git();
@@ -109,9 +115,9 @@ impl TreeApp {
         self
     }
 
-    /// Makes the tree track the followed terminal's directory.
-    pub fn following(mut self) -> Self {
-        self.has_terminal = true;
+    /// Makes the tree track the directory of the terminal in Rex pane `block`.
+    pub fn following(mut self, block: &str) -> Self {
+        self.terminal = Some(block.to_string());
         self.following = true;
         self
     }
@@ -146,10 +152,11 @@ impl TreeApp {
             Msg::FsChanged(paths) => self.fs_changed(&paths),
             Msg::FollowedCwd(dir) if self.following => self.followed_to(&dir),
             Msg::FollowedClosed => {
-                self.has_terminal = false;
+                self.terminal = None;
                 self.following = false;
                 self.message = Some("followed terminal closed".into());
             }
+            Msg::Input(Event::Mouse(mouse)) if self.finder.is_none() => self.mouse(mouse),
             Msg::FollowedCwd(_) | Msg::Input(_) => {}
         }
     }
@@ -179,7 +186,20 @@ impl TreeApp {
                 self.changes_only = !self.changes_only;
                 self.rebuild();
             }
-            KeyCode::Char('f') if self.has_terminal => self.following = !self.following,
+            KeyCode::Char('f') if self.terminal.is_some() => self.following = !self.following,
+            KeyCode::Char('a') => self.send_path(),
+            KeyCode::Char('y') => self.copy_path(false),
+            KeyCode::Char('Y') => self.copy_path(true),
+            KeyCode::Char('R') => {
+                if let Some(row) = self.selected_row() {
+                    self.effects.push(Effect::ShowInFileManager(row.path.clone()));
+                }
+            }
+            KeyCode::Char('O') => {
+                if let Some(row) = self.selected_row() {
+                    self.effects.push(Effect::OpenDefault(row.path.clone()));
+                }
+            }
             KeyCode::Char('u') => self.root_up(),
             KeyCode::Char('C') => self.root_here(),
             KeyCode::Char('r') => {
@@ -194,6 +214,59 @@ impl TreeApp {
             KeyCode::Enter => self.activate(),
             _ => {}
         }
+    }
+
+    /// Types the selected path, shell-quoted and followed by a space, into the followed terminal.
+    fn send_path(&mut self) {
+        let Some(row) = self.selected_row() else { return };
+        let Some(block) = self.terminal.clone() else {
+            self.message = Some("no followed terminal to send the path to".into());
+            return;
+        };
+        let text = format!("{} ", crate::actions::shell_quote(&row.path.to_string_lossy()));
+        self.message = Some(format!("sent {}", self.relative(&row.path)));
+        self.effects.push(Effect::SendText(block, text));
+    }
+
+    /// Copies the selected path: relative to the project root, or absolute.
+    fn copy_path(&mut self, absolute: bool) {
+        let Some(row) = self.selected_row() else { return };
+        let text = if absolute { row.path.to_string_lossy().into_owned() } else { self.relative(&row.path) };
+        self.message = Some(format!("copied {text}"));
+        self.effects.push(Effect::Copy(text));
+    }
+
+    fn relative(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().into_owned()
+    }
+
+    /// A click selects a row and a second click on the selected row activates it; the wheel scrolls.
+    fn mouse(&mut self, mouse: MouseEvent) {
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let Some(line) = (mouse.row as usize).checked_sub(1).filter(|&l| l < self.height) else { return };
+                let i = self.offset + line;
+                if i >= self.rows.len() {
+                    return;
+                }
+                if i == self.sel {
+                    self.activate();
+                } else {
+                    self.sel = i;
+                }
+            }
+            MouseEventKind::ScrollDown => self.scroll(3),
+            MouseEventKind::ScrollUp => self.scroll(-3),
+            _ => {}
+        }
+    }
+
+    /// Moves the view by `delta` rows, taking the selection along only if it would leave the view.
+    fn scroll(&mut self, delta: isize) {
+        let max = self.rows.len().saturating_sub(self.height);
+        self.offset = self.offset.saturating_add_signed(delta).min(max);
+        let last = (self.offset + self.height).saturating_sub(1);
+        self.sel = self.sel.clamp(self.offset, last.max(self.offset)).min(self.rows.len().saturating_sub(1));
     }
 
     /// Opens Go to File with an empty query, listing the project's files afresh.
@@ -500,7 +573,7 @@ impl TreeApp {
         if self.changes_only {
             spans.extend([sep(), Span::styled(format!("changed only ({})", self.changed_files().count()), Style::new().fg(Color::Cyan))]);
         }
-        if self.has_terminal && !self.following {
+        if self.terminal.is_some() && !self.following {
             spans.extend([sep(), Span::raw("paused")]);
         }
         Line::from(spans)

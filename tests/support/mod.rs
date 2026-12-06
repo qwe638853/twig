@@ -15,6 +15,18 @@ fn isolated_env() -> Env {
     Env::isolated()
 }
 
+/// The Rex pane of the followed terminal in tests.
+pub const TERMINAL: &str = "block:terminal";
+
+/// What the tree asked the outside world to do, as the fake Rex port and runtime record it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Sent {
+    Text(String, String),
+    Copy(String),
+    Show(PathBuf),
+    OpenDefault(PathBuf),
+}
+
 /// A throwaway git repository.
 pub struct Repo {
     _dir: tempfile::TempDir,
@@ -102,6 +114,7 @@ pub struct Tree {
     git_runs: usize,
     watched: Option<PathBuf>,
     opened: Vec<(PathBuf, Option<u32>)>,
+    sent: Vec<Sent>,
     terminal: Terminal<TestBackend>,
 }
 
@@ -116,7 +129,7 @@ impl Tree {
 
     /// A tree that follows a terminal, as when opened from Rex with `--follow`.
     pub fn open_following(dir: &Path) -> Self {
-        Self::build(TreeApp::new(dir, &isolated_env()).following(), 40, 20)
+        Self::build(TreeApp::new(dir, &isolated_env()).following(TERMINAL), 40, 20)
     }
 
     /// A tree started straight into Go to File, as with `twig tree --find`.
@@ -126,7 +139,7 @@ impl Tree {
 
     fn build(app: TreeApp, width: u16, height: u16) -> Self {
         let env = isolated_env();
-        let mut tree = Tree { app, env, lines: twig::git::LineCache::default(), git_runs: 0, watched: None, opened: Vec::new(), terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
+        let mut tree = Tree { app, env, lines: twig::git::LineCache::default(), git_runs: 0, watched: None, opened: Vec::new(), sent: Vec::new(), terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
         tree.settle();
         tree.screen(); // the runtime draws once before any input arrives
         tree
@@ -145,6 +158,10 @@ impl Tree {
                     twig::tree::Effect::Watch(root) => self.watched = Some(root.clone()),
                     twig::tree::Effect::Open(path, line) => self.opened.push((path.clone(), *line)),
                     twig::tree::Effect::ListFiles(_) => {}
+                    twig::tree::Effect::SendText(b, t) => self.sent.push(Sent::Text(b.clone(), t.clone())),
+                    twig::tree::Effect::Copy(t) => self.sent.push(Sent::Copy(t.clone())),
+                    twig::tree::Effect::ShowInFileManager(p) => self.sent.push(Sent::Show(p.clone())),
+                    twig::tree::Effect::OpenDefault(p) => self.sent.push(Sent::OpenDefault(p.clone())),
                 }
                 if let Some(msg) = twig::tree::run_effect(e, &self.env, &mut self.lines) {
                     self.app.handle(msg);
@@ -191,6 +208,17 @@ impl Tree {
             self.send(Msg::Input(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))));
         }
         self
+    }
+
+    /// Everything sent outside twig so far, oldest first.
+    pub fn sent(&self) -> &[Sent] {
+        &self.sent
+    }
+
+    /// A mouse event at a column and row of the pane.
+    pub fn mouse(&mut self, kind: ratatui::crossterm::event::MouseEventKind, column: u16, row: u16) -> &mut Self {
+        let ev = ratatui::crossterm::event::MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+        self.send(Msg::Input(Event::Mouse(ev)))
     }
 
     /// The files the tree asked the viewer to open, with their lines.
