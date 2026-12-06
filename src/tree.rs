@@ -30,6 +30,8 @@ pub enum Msg {
     Notice(String),
     /// The contents of `keys.conf` (empty when there is none), at start and on every change.
     KeysConf(String),
+    /// The tree's share of its Rex tab after a resize settled.
+    Width(f64),
 }
 
 /// Work the tree asks its runtime to do.
@@ -84,6 +86,8 @@ struct Row {
     name: String,
     is_dir: bool,
     depth: usize,
+    /// Hidden by gitignore, and shown only because ignored files are (`i`).
+    ignored: bool,
 }
 
 pub struct TreeApp {
@@ -98,6 +102,11 @@ pub struct TreeApp {
     git: Snapshot,
     /// Whether changed files show their line counts (`n`).
     show_counts: bool,
+    /// Whether gitignored files are listed too, dimmed (`i`).
+    show_ignored: bool,
+    /// Where the line-count and ignored-file choices and the width are remembered.
+    state_file: Option<PathBuf>,
+    state: crate::state::State,
     /// The baseline asked for with `b`; the snapshot says which one it actually used.
     against: Against,
     /// Whether the tree lists only changed files (`c`).
@@ -126,11 +135,31 @@ impl TreeApp {
     pub fn new(start: &Path, env: &Env) -> Self {
         let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
         let root = crate::git::toplevel(&start, env).unwrap_or_else(|| start.clone());
-        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), show_counts: true, against: Against::Head, changes_only: false, ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), terminal: None, following: false, last_cwd: Some(start), finder: None, keymap: crate::keys::Keymap::defaults(crate::keys::Pane::Tree), keys_error: false, help: false, message: None, quit: false };
+        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), show_counts: true, show_ignored: false, state_file: None, state: crate::state::State::default(), against: Against::Head, changes_only: false, ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), terminal: None, following: false, last_cwd: Some(start), finder: None, keymap: crate::keys::Keymap::defaults(crate::keys::Pane::Tree), keys_error: false, help: false, message: None, quit: false };
         app.load_ignores();
         app.rebuild();
         app.refresh_git();
         app
+    }
+
+    /// Remembers choices in `path`, starting from what it holds.
+    pub fn with_state_file(mut self, path: PathBuf) -> Self {
+        self.state = crate::state::load(&path);
+        self.show_counts = self.state.line_counts;
+        self.show_ignored = self.state.ignored;
+        self.state_file = Some(path);
+        self.rebuild();
+        self
+    }
+
+    fn save_state(&mut self) {
+        self.state.line_counts = self.show_counts;
+        self.state.ignored = self.show_ignored;
+        if let Some(path) = &self.state_file
+            && let Err(e) = crate::state::save(path, &self.state)
+        {
+            self.message = Some(format!("can't save {}: {e}", path.display()));
+        }
     }
 
     /// Starts the tree with Go to File open.
@@ -185,6 +214,14 @@ impl TreeApp {
             Msg::Input(Event::Mouse(mouse)) if self.finder.is_none() => self.mouse(mouse),
             Msg::Notice(text) => self.message = Some(text),
             Msg::KeysConf(conf) => self.keys_conf(&conf),
+            Msg::Width(w) => {
+                if let Some(w) = crate::state::valid_width(w)
+                    && self.state.width != Some(w)
+                {
+                    self.state.width = Some(w);
+                    self.save_state();
+                }
+            }
             Msg::FollowedCwd(_) | Msg::Input(_) => {}
         }
     }
@@ -230,7 +267,15 @@ impl TreeApp {
                 };
                 self.refresh_git();
             }
-            "line_counts" => self.show_counts = !self.show_counts,
+            "line_counts" => {
+                self.show_counts = !self.show_counts;
+                self.save_state();
+            }
+            "ignored" => {
+                self.show_ignored = !self.show_ignored;
+                self.rebuild();
+                self.save_state();
+            }
             "send_path" => self.send_path(),
             "copy_path" => self.copy_path(false),
             "copy_absolute" => self.copy_path(true),
@@ -540,7 +585,7 @@ impl TreeApp {
     fn rebuild(&mut self) {
         let keep = self.selected_row().map(|r| r.path.clone());
         let mut rows = Vec::new();
-        self.push_children(&self.root.clone(), 0, &mut rows);
+        self.push_children(&self.root.clone(), 0, false, &mut rows);
         self.rows = rows;
         if let Some(i) = keep.and_then(|k| self.rows.iter().position(|r| r.path == k)) {
             self.sel = i;
@@ -548,13 +593,16 @@ impl TreeApp {
         self.sel = self.sel.min(self.rows.len().saturating_sub(1));
     }
 
-    fn push_children(&self, dir: &Path, depth: usize, out: &mut Vec<Row>) {
-        for row in self.list(dir, depth) {
+    /// Adds `dir`'s rows and those of its open folders. Everything inside an ignored folder
+    /// is ignored too, as in git, though gitignore rules only name the folder.
+    fn push_children(&self, dir: &Path, depth: usize, ignored: bool, out: &mut Vec<Row>) {
+        for mut row in self.list(dir, depth) {
+            row.ignored |= ignored;
             let open = row.is_dir && self.is_open(&row.path);
-            let path = row.path.clone();
+            let (path, row_ignored) = (row.path.clone(), row.ignored);
             out.push(row);
             if open {
-                self.push_children(&path, depth + 1, out);
+                self.push_children(&path, depth + 1, row_ignored, out);
             }
         }
     }
@@ -574,8 +622,25 @@ impl TreeApp {
                 is_dir: e.path().is_dir(),
                 path: e.path().to_path_buf(),
                 depth,
+                ignored: false,
             })
             .collect();
+        if self.show_ignored {
+            // Everything else in the folder is what gitignore hides.
+            let mut all = ignore::WalkBuilder::new(dir);
+            all.max_depth(Some(1)).standard_filters(false);
+            for e in all.build().filter_map(Result::ok).filter(|e| e.depth() == 1 && e.file_name() != ".git") {
+                if !rows.iter().any(|r| r.path == e.path()) {
+                    rows.push(Row {
+                        name: printable(&e.file_name().to_string_lossy()),
+                        is_dir: e.path().is_dir(),
+                        path: e.path().to_path_buf(),
+                        depth,
+                        ignored: true,
+                    });
+                }
+            }
+        }
         self.add_ghosts(dir, depth, &mut rows);
         sort_rows(&mut rows);
         rows
@@ -591,7 +656,7 @@ impl TreeApp {
             if rows.iter().any(|r| r.path == path) {
                 continue;
             }
-            rows.push(Row { name: printable(&first.as_os_str().to_string_lossy()), is_dir: path != changed, path, depth });
+            rows.push(Row { name: printable(&first.as_os_str().to_string_lossy()), is_dir: path != changed, path, depth, ignored: false });
         }
         sort_rows(&mut rows);
         rows
@@ -616,6 +681,7 @@ impl TreeApp {
                 is_dir: path != deleted,
                 path,
                 depth,
+                ignored: false,
             });
         }
     }
@@ -666,6 +732,7 @@ impl TreeApp {
             let (style, mark) = match (self.git.files.get(&row.path), self.git.dirs.get(&row.path)) {
                 (Some(s), _) => (style_for(s.kind), s.kind.letter()),
                 (None, Some(&kind)) if row.is_dir => (style_for(kind).remove_modifier(Modifier::CROSSED_OUT), '●'),
+                _ if row.ignored => (Style::new().fg(Color::DarkGray), ' '),
                 _ => (Style::new(), ' '),
             };
             let mut counts = match self.git.counts.get(&row.path) {

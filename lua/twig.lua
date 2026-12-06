@@ -6,7 +6,9 @@
 --     bin   = "/path/to/twig",   -- the twig binary (setup-rex fills this in)
 --     key   = "cmd+shift+e",     -- open / focus / close the tree; false to unbind
 --     find_key = "cmd+shift+o",  -- Go to File in this tab's tree (opening one if needed); false to unbind
---     width = 0.25,              -- share of the Rex tab the tree opens at
+--     width = 0.25,              -- share of the Rex tab the tree first opens at (later: as you left it)
+--     wider_key = "ctrl+cmd+right", narrower_key = "ctrl+cmd+left",  -- resize the tree; false to unbind
+--     step = 0.05, min_width = 0.10, max_width = 0.60,
 --     theme = nil,               -- a syntect theme for the viewer, e.g. "Solarized (dark)"; nil follows Rex's light/dark appearance
 --   }
 
@@ -155,8 +157,64 @@ function M.setup(opts)
     end,
   }
 
+  local step, min_w, max_w = opts.step or 0.05, opts.min_width or 0.10, opts.max_width or 0.60
+
+  -- The split whose first half is the tree, in this tab's layout.
+  local function tree_split(window_id, tree)
+    local function find(n)
+      if not n or not n.split then return nil end
+      local s = n.split
+      if s.direction == "horizontal" and s.before.block_id == tree then return s end
+      return find(s.before) or find(s.after)
+    end
+    for _, w in ipairs(rex.session.view{}.windows or {}) do
+      if w.window_id == window_id then
+        for _, l in ipairs(w.layers or {}) do
+          local s = find(l.layout)
+          if s then return s end
+        end
+      end
+    end
+  end
+
+  local function first_block(n)
+    if n.block_id then return n.block_id end
+    return first_block(n.split.before)
+  end
+
+  -- Widens (+1) or narrows (-1) the tab's tree; the tree remembers the new width itself.
+  local function resize(ctx, dir)
+    local focused = ctx.block_id and block_info(ctx.block_id)
+    if not focused then return end
+    local tree = tree_in(focused.window_id)
+    if not tree then return { tree = false } end
+    local s = tree_split(focused.window_id, tree)
+    if not s then return { tree = tree } end
+    local want = math.max(min_w, math.min(max_w, (s.ratio or width) + dir * step))
+    rex.session.resize_pane{ direction = "horizontal", before_block_id = tree,
+                             after_block_id = first_block(s.after), ratio = want }
+    return { ratio = want }
+  end
+
+  rex.action{
+    name = "twig_wider", title = "twig: Widen Project Tree",
+    description = "Make this tab's project tree wider", keywords = "twig tree width resize",
+    run = function(ctx) return resize(ctx, 1) end,
+  }
+  rex.action{
+    name = "twig_narrower", title = "twig: Narrow Project Tree",
+    description = "Make this tab's project tree narrower", keywords = "twig tree width resize",
+    run = function(ctx) return resize(ctx, -1) end,
+  }
+
   if opts.key ~= false then
     rex.bind(opts.key or "cmd+shift+e", "twig_tree")
+  end
+  if opts.wider_key ~= false then
+    rex.bind(opts.wider_key or "ctrl+cmd+right", "twig_wider")
+  end
+  if opts.narrower_key ~= false then
+    rex.bind(opts.narrower_key or "ctrl+cmd+left", "twig_narrower")
   end
   if opts.find_key ~= false then
     rex.bind(opts.find_key or "cmd+shift+o", "twig_find")

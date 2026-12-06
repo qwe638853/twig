@@ -12,5 +12,6 @@ pub mod markdown;
 pub mod protocol;
 pub mod rex;
 pub mod setup;
+pub mod state;
 pub mod tree;
 pub mod viewer;

@@ -666,3 +666,10 @@ impl Viewer {
         self.send(twig::viewer::Msg::Input(Event::Key(KeyEvent::new(code, mods))))
     }
 }
+
+impl Tree {
+    /// A tree that remembers its choices in `state`, as the runtime sets it up.
+    pub fn open_with_state(dir: &Path, state: &Path) -> Self {
+        Self::build(TreeApp::new(dir, &isolated_env()).with_state_file(state.to_path_buf()), 40, 20)
+    }
+}

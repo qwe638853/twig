@@ -29,6 +29,7 @@ pub const TREE: &[(&str, &str, &str)] = &[
     ("find", "/ ctrl+p", "go to file (name:42 for a line)"),
     ("changes", "c", "changed files only"),
     ("branch", "b", "compare with the base branch / with HEAD"),
+    ("ignored", "i", "show / hide ignored files"),
     ("line_counts", "n", "show / hide +/- line counts"),
     ("send_path", "a", "type the path into the followed terminal"),
     ("copy_path", "y", "copy the relative path"),
