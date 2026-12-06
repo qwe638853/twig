@@ -115,6 +115,7 @@ pub struct Tree {
     watched: Option<PathBuf>,
     opened: Vec<(PathBuf, Option<u32>, bool)>,
     sent: Vec<Sent>,
+    baselines: Vec<Option<String>>,
     terminal: Terminal<TestBackend>,
 }
 
@@ -139,7 +140,7 @@ impl Tree {
 
     fn build(app: TreeApp, width: u16, height: u16) -> Self {
         let env = isolated_env();
-        let mut tree = Tree { app, env, lines: twig::git::LineCache::default(), git_runs: 0, watched: None, opened: Vec::new(), sent: Vec::new(), terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
+        let mut tree = Tree { app, env, lines: twig::git::LineCache::default(), git_runs: 0, watched: None, opened: Vec::new(), sent: Vec::new(), baselines: Vec::new(), terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
         tree.settle();
         tree.screen(); // the runtime draws once before any input arrives
         tree
@@ -158,6 +159,7 @@ impl Tree {
                     twig::tree::Effect::Watch(root) => self.watched = Some(root.clone()),
                     twig::tree::Effect::Open(path, line, focus) => self.opened.push((path.clone(), *line, *focus)),
                     twig::tree::Effect::ListFiles(_) => {}
+                    twig::tree::Effect::Baseline(b) => self.baselines.push(b.clone()),
                     twig::tree::Effect::SendText(b, t) => self.sent.push(Sent::Text(b.clone(), t.clone())),
                     twig::tree::Effect::Copy(t) => self.sent.push(Sent::Copy(t.clone())),
                     twig::tree::Effect::ShowInFileManager(p) => self.sent.push(Sent::Show(p.clone())),
@@ -208,6 +210,11 @@ impl Tree {
             self.send(Msg::Input(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))));
         }
         self
+    }
+
+    /// The baselines sent to the viewer so far, oldest first.
+    pub fn baselines(&self) -> &[Option<String>] {
+        &self.baselines
     }
 
     /// Everything sent outside twig so far, oldest first.
@@ -398,7 +405,7 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn new(width: u16, height: u16) -> Self {
-        let mut v = Viewer { app: twig::viewer::ViewerApp::new(), terminal: Terminal::new(TestBackend::new(width, height)).unwrap(), effects: Vec::new() };
+        let mut v = Viewer { app: twig::viewer::ViewerApp::new(&isolated_env()), terminal: Terminal::new(TestBackend::new(width, height)).unwrap(), effects: Vec::new() };
         v.screen();
         v
     }
@@ -415,7 +422,7 @@ impl Viewer {
     }
 
     pub fn open_at(&mut self, path: &Path, line: Option<u32>) -> &mut Self {
-        self.send(twig::viewer::Msg::Request(twig::protocol::Request::Open { path: path.to_path_buf(), line }))
+        self.send(twig::viewer::Msg::Request(twig::protocol::Request::Open { path: path.to_path_buf(), line, base: None }))
     }
 
     pub fn press(&mut self, key: &str) -> &mut Self {
@@ -507,5 +514,63 @@ impl Viewer {
             }
         }
         panic!("no line starting with {prefix:?}");
+    }
+}
+
+impl Viewer {
+    /// A viewer that uses the bundled theme `name` whatever the scheme.
+    pub fn themed(width: u16, height: u16, name: &str) -> Self {
+        let app = twig::viewer::ViewerApp::new(&isolated_env()).with_theme(Some(name.to_string()));
+        let mut v = Viewer { app, terminal: Terminal::new(TestBackend::new(width, height)).unwrap(), effects: Vec::new() };
+        v.screen();
+        v
+    }
+
+    pub fn open_against(&mut self, path: &Path, base: Option<&str>) -> &mut Self {
+        let req = twig::protocol::Request::Open { path: path.to_path_buf(), line: None, base: base.map(str::to_string) };
+        self.send(twig::viewer::Msg::Request(req))
+    }
+
+    pub fn baseline(&mut self, base: Option<&str>) -> &mut Self {
+        self.send(twig::viewer::Msg::Request(twig::protocol::Request::Baseline { base: base.map(str::to_string) }))
+    }
+
+    pub fn scheme(&mut self, scheme: twig::input::Scheme) -> &mut Self {
+        self.send(twig::viewer::Msg::Scheme(scheme))
+    }
+
+    /// The gutter of every numbered line on screen: the cell right after the line number.
+    pub fn gutter(&mut self) -> Vec<(String, Color)> {
+        self.terminal.draw(|f| self.app.draw(f)).unwrap();
+        let buf = self.terminal.backend().buffer().clone();
+        (1..buf.area.height)
+            .filter_map(|y| {
+                let cells: Vec<String> = (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
+                let pad = cells.iter().take_while(|c| *c == " ").count();
+                let digits = cells[pad..].iter().take_while(|c| c.chars().all(|ch| ch.is_ascii_digit()) && !c.is_empty()).count();
+                if digits == 0 {
+                    return None;
+                }
+                let cell = &buf[((pad + digits) as u16, y)];
+                Some((cell.symbol().to_string(), cell.fg))
+            })
+            .collect()
+    }
+
+    /// The foreground colour where `text` first appears anywhere in the content.
+    pub fn colour_of_text(&mut self, text: &str) -> Color {
+        let screen = self.screen();
+        let line = screen.iter().skip(1).position(|l| l.contains(text)).unwrap_or_else(|| panic!("no {text} on screen")) + 1;
+        self.colour_on(line, text)
+    }
+
+    /// The foreground colour where `text` first appears on content line `line` (1-based on screen).
+    pub fn colour_on(&mut self, line: usize, text: &str) -> Color {
+        self.terminal.draw(|f| self.app.draw(f)).unwrap();
+        let buf = self.terminal.backend().buffer().clone();
+        let y = line as u16;
+        let s: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
+        let col = s.find(text).unwrap_or_else(|| panic!("no {text} on line {line}: {s}"));
+        buf[(s[..col].chars().count() as u16, y)].fg
     }
 }

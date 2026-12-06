@@ -145,21 +145,37 @@ local function split(anchor, direction, command)
   }
 end
 local res, err
-if a.terminal ~= "" then
-  res, err = split(a.terminal, "vertical", { a.bin, "view", "--height", tostring(a.ratio) })
+local function command(...)
+  local c = { a.bin, "view", ... }
+  if a.theme ~= "" then c[#c + 1] = "--theme"; c[#c + 1] = a.theme end
+  return c
 end
-if not res then res, err = split(a.tree, "horizontal", { a.bin, "view" }) end
+if a.terminal ~= "" then
+  res, err = split(a.terminal, "vertical", command("--height", tostring(a.ratio)))
+end
+if not res then res, err = split(a.tree, "horizontal", command()) end
 if not res then error(err or "can't open the viewer", 0) end
 return { viewer = res.block_ids[1], created = true }
 "#;
 
-/// Shows `path` in this Rex tab's viewer, opening the viewer first if there is none.
-pub fn open_in_viewer(tree: &str, terminal: Option<&str>, path: &std::path::Path, line: Option<u32>, focus: bool) -> Result<(), String> {
+/// How the tree reaches its tab's viewer.
+pub struct ViewerLink<'a> {
+    /// The tree's own pane, and the followed terminal's.
+    pub tree: &'a str,
+    pub terminal: Option<&'a str>,
+    /// A theme for a viewer this opens (`twig tree --theme`).
+    pub theme: Option<&'a str>,
+}
+
+/// Shows `path` in this Rex tab's viewer, opening the viewer first if there is none. Returns
+/// the viewer's socket, for baseline updates.
+pub fn open_in_viewer(link: &ViewerLink, req: &crate::protocol::Request, focus: bool) -> Result<PathBuf, String> {
+    let crate::protocol::Request::Open { path, .. } = req else { return Err("viewer: not an open request".into()) };
     let bin = std::env::current_exe().map_err(|e| format!("can't find twig: {e}"))?;
     let cwd = path.parent().unwrap_or(path);
     let args = serde_json::json!({
-        "tree": tree, "terminal": terminal.unwrap_or(""), "label": VIEWER_LABEL, "ratio": VIEWER_RATIO,
-        "focus": focus, "bin": bin.to_string_lossy(), "cwd": cwd.to_string_lossy(),
+        "tree": link.tree, "terminal": link.terminal.unwrap_or(""), "label": VIEWER_LABEL, "ratio": VIEWER_RATIO,
+        "focus": focus, "bin": bin.to_string_lossy(), "cwd": cwd.to_string_lossy(), "theme": link.theme.unwrap_or(""),
     });
     let out = Command::new("rex")
         .args(["do", "--json", "-e", FIND_OR_OPEN_VIEWER, "--args"])
@@ -175,12 +191,11 @@ pub fn open_in_viewer(tree: &str, terminal: Option<&str>, path: &std::path::Path
     let viewer = v["viewer"].as_str().ok_or("viewer: no pane in rex's reply")?;
     let created = v["created"].as_bool().unwrap_or(false);
     let socket = crate::protocol::socket_path(viewer).map_err(|e| format!("viewer: {e}"))?;
-    let req = crate::protocol::Request::Open { path: path.to_path_buf(), line };
     // A new viewer needs a moment to start listening; an existing one answers at once.
     let tries = if created { 60 } else { 3 };
     for _ in 0..tries {
-        if crate::protocol::send(&socket, &req).is_ok() {
-            return Ok(());
+        if crate::protocol::send(&socket, req).is_ok() {
+            return Ok(socket);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }

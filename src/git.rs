@@ -96,10 +96,11 @@ pub enum Against {
     BaseBranch,
 }
 
-/// The base-branch baseline in use: the branch and the merge-base's short hash.
+/// The base-branch baseline in use: the branch and the merge-base's hash, full and short.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Base {
     pub branch: String,
+    pub commit: String,
     pub short: String,
 }
 
@@ -264,7 +265,7 @@ pub fn resolve_base(top: &Path, env: &Env, current: Option<&str>) -> Result<(Bas
         return Err(format!("no commits since {branch} yet"));
     }
     let short = read(top, env, &["rev-parse", "--short", &base]).unwrap_or_else(|| base[..7].to_string());
-    Ok((Base { branch, short }, base))
+    Ok((Base { branch, commit: base.clone(), short }, base))
 }
 
 /// Parses `git diff --name-status -z` output for the work tree at `top`, keyed by the new path.
@@ -363,4 +364,67 @@ fn kind_of(code: [u8; 2]) -> Kind {
         [b'R', _] => Kind::Renamed,
         _ => Kind::Modified,
     }
+}
+
+/// How a line of a file differs from the baseline, for the viewer's gutter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineMark {
+    Added,
+    Modified,
+    /// Lines were removed just after this one (or, on line 0, before the first).
+    DeletedAfter,
+}
+
+/// Each marked line of `file` (0-based) against commit `base`, or HEAD when `None`. An
+/// untracked file is all added; a file outside a repository, or ignored, has no marks.
+pub fn line_marks(file: &Path, base: Option<&str>, env: &Env) -> Vec<(usize, LineMark)> {
+    let Some(dir) = file.parent() else { return Vec::new() };
+    let Some(top) = toplevel(dir, env) else { return Vec::new() };
+    let Ok(rel) = file.strip_prefix(&top) else { return Vec::new() };
+    let rel = rel.to_string_lossy();
+    // `:(literal)` so a file named like a pathspec pattern means only itself.
+    let spec = format!(":(literal){rel}");
+    let status = read(&top, env, &["status", "--porcelain=v1", "--untracked-files=all", "--", &spec]);
+    if status.as_deref().is_some_and(|s| s.starts_with("??")) {
+        let lines = std::fs::read(file).ok().and_then(|b| text_lines(&b)).unwrap_or(0) as usize;
+        return (0..lines).map(|i| (i, LineMark::Added)).collect();
+    }
+    let from = base.unwrap_or("HEAD");
+    if from.starts_with('-') {
+        return Vec::new();
+    }
+    let Ok(out) = git(&top, env).args(["diff", "--no-ext-diff", "--no-textconv", "-U0", from, "--", &spec]).output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_hunks(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The marks described by the `@@ -a,b +c,d @@` headers of a `-U0` diff.
+pub fn parse_hunks(diff: &str) -> Vec<(usize, LineMark)> {
+    let mut marks = Vec::new();
+    for line in diff.lines() {
+        let Some(rest) = line.strip_prefix("@@ -") else { continue };
+        let mut parts = rest.split_whitespace();
+        let (Some(old), Some(new)) = (parts.next(), parts.next().and_then(|n| n.strip_prefix('+'))) else { continue };
+        let range = |r: &str| -> (usize, usize) {
+            let mut it = r.split(',');
+            let start = it.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let len = it.next().map_or(1, |n| n.parse().unwrap_or(0));
+            (start, len)
+        };
+        let ((_, removed), (start, added)) = (range(old), range(new));
+        match (removed, added) {
+            (_, 0) => marks.push((start.saturating_sub(1), LineMark::DeletedAfter)),
+            (0, n) => marks.extend((start - 1..start - 1 + n).map(|i| (i, LineMark::Added))),
+            (r, n) => {
+                // The first lines replace the removed ones; any beyond that are new.
+                marks.extend((start - 1..start - 1 + n.min(r)).map(|i| (i, LineMark::Modified)));
+                marks.extend((start - 1 + r..start - 1 + n).map(|i| (i, LineMark::Added)));
+            }
+        }
+    }
+    marks
 }

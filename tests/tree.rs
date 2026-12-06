@@ -373,3 +373,14 @@ fn a_second_click_on_a_file_opens_it() {
 
     assert_eq!(tree.opened(), [(repo.join("a.txt"), None, true)], "a.txt was already selected");
 }
+
+#[test]
+fn the_tree_never_loads_the_syntax_highlighter() {
+    let repo = Repo::new();
+    repo.write("main.rs", "fn main() {}\n").commit_all();
+    let mut tree = Tree::open(repo.path());
+    tree.press_all(&["enter", "/"]);
+    tree.type_text("main").press("enter");
+
+    assert!(!twig::highlight::loaded());
+}

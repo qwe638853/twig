@@ -7,6 +7,7 @@
 --     key   = "cmd+shift+e",     -- open / focus / close the tree; false to unbind
 --     find_key = "cmd+shift+o",  -- Go to File in this tab's tree (opening one if needed); false to unbind
 --     width = 0.25,              -- share of the Rex tab the tree opens at
+--     theme = nil,               -- a syntect theme for the viewer, e.g. "Solarized (dark)"; nil follows Rex's light/dark appearance
 --   }
 
 local M = {}
@@ -88,6 +89,10 @@ function M.setup(opts)
     -- for here, so the tree re-applies its width itself once the layout has settled.
     local command = { bin, "tree", "--width", tostring(width) }
     if find then command[#command + 1] = "--find" end
+    if opts.theme then
+      command[#command + 1] = "--theme"
+      command[#command + 1] = opts.theme
+    end
     if anchor then
       command[#command + 1] = "--follow"
       command[#command + 1] = anchor

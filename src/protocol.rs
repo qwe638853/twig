@@ -10,16 +10,20 @@ use std::sync::mpsc::Sender;
 /// A message from the tree to the viewer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// Show this file, at a line if given.
-    Open { path: PathBuf, line: Option<u32> },
+    /// Show this file, at a line if given, against the baseline `base` (see `Baseline`).
+    Open { path: PathBuf, line: Option<u32>, base: Option<String> },
+    /// Measure gutter marks against commit `base`, or HEAD when `None`. Sent whenever the
+    /// tree's git state is refreshed, so marks follow commits and `b`.
+    Baseline { base: Option<String> },
 }
 
 impl Request {
     pub fn to_json(&self) -> String {
         match self {
-            Request::Open { path, line } => {
-                serde_json::json!({ "type": "open", "path": path.to_string_lossy(), "line": line }).to_string()
+            Request::Open { path, line, base } => {
+                serde_json::json!({ "type": "open", "path": path.to_string_lossy(), "line": line, "base": base }).to_string()
             }
+            Request::Baseline { base } => serde_json::json!({ "type": "baseline", "base": base }).to_string(),
         }
     }
 
@@ -30,10 +34,17 @@ impl Request {
             "open" => Some(Request::Open {
                 path: PathBuf::from(v["path"].as_str()?),
                 line: v["line"].as_u64().and_then(|n| u32::try_from(n).ok()),
+                base: base_of(&v),
             }),
+            "baseline" => Some(Request::Baseline { base: base_of(&v) }),
             _ => None,
         }
     }
+}
+
+/// A baseline commit: a hex hash, so it can never be read as an option or a revision expression.
+fn base_of(v: &serde_json::Value) -> Option<String> {
+    v["base"].as_str().filter(|b| !b.is_empty() && b.len() <= 64 && b.bytes().all(|c| c.is_ascii_hexdigit())).map(str::to_string)
 }
 
 /// The socket of the viewer in Rex pane `block`, in a directory only this user can enter.

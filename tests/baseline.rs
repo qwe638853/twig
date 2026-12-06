@@ -250,3 +250,15 @@ fn a_twig_base_is_never_read_as_an_option() {
     assert!(tree.header().ends_with("vs HEAD"));
     assert!(!marker.exists());
 }
+
+#[test]
+fn every_refresh_tells_the_viewer_the_baseline_commit() {
+    let repo = feature_branch();
+    let mut tree = open(&repo);
+    assert_eq!(tree.baselines().last(), Some(&None), "HEAD");
+
+    tree.press("b");
+
+    let base = repo.read(&["merge-base", "HEAD", "main"]);
+    assert_eq!(tree.baselines().last(), Some(&Some(base)));
+}

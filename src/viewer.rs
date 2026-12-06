@@ -9,6 +9,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use crate::env::Env;
+use crate::git::LineMark;
+use crate::highlight::FileHighlight;
+use crate::input::Scheme;
 use crate::protocol::Request;
 use crate::tree::printable;
 
@@ -22,6 +26,8 @@ pub enum Msg {
     Input(Event),
     /// These paths changed on disk.
     FsChanged(Vec<PathBuf>),
+    /// The terminal's colour scheme, reported at start and whenever it changes.
+    Scheme(Scheme),
 }
 
 /// Work the viewer asks its runtime to do.
@@ -44,6 +50,10 @@ enum Body {
 struct Tab {
     path: PathBuf,
     body: Body,
+    /// Gutter marks against the baseline, by line.
+    marks: Vec<Option<LineMark>>,
+    /// Highlighting, worked out as far as it has been looked at; `None` for plain text.
+    highlight: Option<FileHighlight>,
     /// The first line shown.
     scroll: usize,
     /// The line asked for when the file was opened, highlighted in the gutter.
@@ -52,8 +62,7 @@ struct Tab {
 
 impl Tab {
     fn load(path: PathBuf) -> Self {
-        let body = read_body(&path);
-        Tab { path, body, scroll: 0, mark: None }
+        Tab { body: read_body(&path), path, marks: Vec::new(), highlight: None, scroll: 0, mark: None }
     }
 
     fn line_count(&self) -> usize {
@@ -106,8 +115,13 @@ pub fn human_size(size: u64) -> String {
     }
 }
 
-#[derive(Default)]
 pub struct ViewerApp {
+    env: Env,
+    /// The baseline commit gutter marks are measured against; HEAD when `None`.
+    base: Option<String>,
+    scheme: Scheme,
+    /// A theme named with `--theme`, used for both schemes.
+    theme: Option<String>,
     tabs: Vec<Tab>,
     active: usize,
     /// How many content lines fit, as of the last draw.
@@ -121,13 +135,42 @@ pub struct ViewerApp {
 }
 
 impl ViewerApp {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(env: &Env) -> Self {
+        ViewerApp {
+            env: env.clone(),
+            base: None,
+            scheme: Scheme::Dark,
+            theme: None,
+            tabs: Vec::new(),
+            active: 0,
+            height: 0,
+            strip: Vec::new(),
+            watched: Vec::new(),
+            effects: Vec::new(),
+            quit: false,
+        }
+    }
+
+    /// Uses the bundled theme `name` whatever the scheme.
+    pub fn with_theme(mut self, name: Option<String>) -> Self {
+        self.theme = name;
+        self
     }
 
     pub fn handle(&mut self, msg: Msg) {
         match msg {
-            Msg::Request(Request::Open { path, line }) => self.open(path, line),
+            Msg::Request(Request::Open { path, line, base }) => {
+                self.set_base(base);
+                self.open(path, line);
+            }
+            Msg::Request(Request::Baseline { base }) => self.set_base(base),
+            Msg::Scheme(scheme) if scheme != self.scheme => {
+                self.scheme = scheme;
+                for tab in &mut self.tabs {
+                    tab.highlight = None; // highlighted again with the new theme when drawn
+                }
+            }
+            Msg::Scheme(_) => {}
             Msg::Input(Event::Key(key)) if key.kind != KeyEventKind::Release => self.key(key),
             Msg::Input(Event::Mouse(mouse)) => self.mouse(mouse),
             Msg::Input(_) => {}
@@ -139,7 +182,9 @@ impl ViewerApp {
         match self.tabs.iter().position(|t| t.path == path) {
             Some(i) => self.active = i,
             None => {
-                self.tabs.push(Tab::load(path));
+                let mut tab = Tab::load(path);
+                tab.marks = self.marks_for(&tab);
+                self.tabs.push(tab);
                 self.active = self.tabs.len() - 1;
                 self.watch();
             }
@@ -155,6 +200,27 @@ impl ViewerApp {
         }
     }
 
+    /// Measures every open file against commit `base` (HEAD when `None`) from now on.
+    fn set_base(&mut self, base: Option<String>) {
+        self.base = base;
+        for i in 0..self.tabs.len() {
+            self.tabs[i].marks = self.marks_for(&self.tabs[i]);
+        }
+    }
+
+    fn marks_for(&self, tab: &Tab) -> Vec<Option<LineMark>> {
+        if !matches!(tab.body, Body::Text { .. }) {
+            return Vec::new();
+        }
+        let mut marks = vec![None; tab.line_count()];
+        for (i, m) in crate::git::line_marks(&tab.path, self.base.as_deref(), &self.env) {
+            if let Some(slot) = marks.get_mut(i) {
+                *slot = Some(m);
+            }
+        }
+        marks
+    }
+
     /// Asks to watch exactly the folders holding open files.
     fn watch(&mut self) {
         let mut dirs: Vec<PathBuf> = self.tabs.iter().filter_map(|t| t.path.parent().map(Path::to_path_buf)).collect();
@@ -168,10 +234,15 @@ impl ViewerApp {
 
     fn reload(&mut self, paths: &[PathBuf]) {
         let height = self.height;
-        for tab in self.tabs.iter_mut().filter(|t| paths.contains(&t.path)) {
+        for i in 0..self.tabs.len() {
+            if !paths.contains(&self.tabs[i].path) {
+                continue;
+            }
+            let tab = &mut self.tabs[i];
             tab.body = read_body(&tab.path);
-            let max = tab.line_count().saturating_sub(height);
-            tab.scroll = tab.scroll.min(max);
+            tab.highlight = None;
+            tab.scroll = tab.scroll.min(tab.line_count().saturating_sub(height));
+            self.tabs[i].marks = self.marks_for(&self.tabs[i]);
         }
     }
 
@@ -266,7 +337,8 @@ impl ViewerApp {
         let mut lines = vec![self.strip_line()];
         // Known even with nothing to scroll, so the first file opened at a line lands right.
         self.height = (area.height as usize).saturating_sub(1);
-        let Some(tab) = self.tabs.get(self.active) else {
+        let (scheme, theme) = (self.scheme, self.theme.clone());
+        let Some(tab) = self.tabs.get_mut(self.active) else {
             lines.push(Line::styled("no file open", Style::new().fg(Color::DarkGray)));
             frame.render_widget(Paragraph::new(lines), area);
             return;
@@ -276,10 +348,33 @@ impl ViewerApp {
             Body::Text { lines: text, truncated } => {
                 self.height -= usize::from(*truncated).min(self.height);
                 let digits = text.len().max(1).to_string().len();
-                for (i, l) in text.iter().enumerate().skip(tab.scroll).take(self.height) {
+                // Huge files are shown plain; the rest get highlighting from the first draw on.
+                if !*truncated && tab.highlight.is_none() {
+                    tab.highlight = FileHighlight::new(&tab.path, text.first().map_or("", String::as_str), scheme, theme.as_deref());
+                }
+                for i in (tab.scroll..text.len()).take(self.height) {
                     let number = if tab.mark == Some(i) { Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD) } else { dim };
-                    let shown: String = printable(l).chars().take(width.saturating_sub(digits + 1)).collect();
-                    lines.push(Line::from(vec![Span::styled(format!("{:>digits$} ", i + 1), number), Span::raw(shown)]));
+                    let gutter = match tab.marks.get(i).copied().flatten() {
+                        Some(LineMark::Added) => Span::styled("▎", Style::new().fg(Color::Green)),
+                        Some(LineMark::Modified) => Span::styled("▎", Style::new().fg(Color::Blue)),
+                        Some(LineMark::DeletedAfter) => Span::styled("▁", Style::new().fg(Color::Red)),
+                        None => Span::raw(" "),
+                    };
+                    let mut spans = vec![Span::styled(format!("{:>digits$}", i + 1), number), gutter];
+                    let mut room = width.saturating_sub(digits + 1);
+                    let runs: Vec<(Color, String)> = match tab.highlight.as_mut().and_then(|h| h.line(text, i)) {
+                        Some(runs) => runs.to_vec(),
+                        None => vec![(Color::Reset, text[i].clone())],
+                    };
+                    for (colour, run) in runs {
+                        if room == 0 {
+                            break;
+                        }
+                        let shown: String = printable(&run).chars().take(room).collect();
+                        room -= shown.chars().count();
+                        spans.push(Span::styled(shown, Style::new().fg(colour)));
+                    }
+                    lines.push(Line::from(spans));
                 }
                 if *truncated {
                     lines.resize(area.height.saturating_sub(1) as usize, Line::default());

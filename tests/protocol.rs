@@ -24,7 +24,7 @@ fn an_open_request_reaches_the_viewer_and_shows_the_file_at_its_line() {
     let (_dir, path, _guard, rx) = listening();
     let mut v = Viewer::new(30, 11);
 
-    send(&path, &Request::Open { path: files.join("notes.txt"), line: Some(20) }).unwrap();
+    send(&path, &Request::Open { path: files.join("notes.txt"), line: Some(20), base: None }).unwrap();
     let req = rx.recv_timeout(Duration::from_secs(2)).unwrap();
     v.send(Msg::Request(req));
 
@@ -35,7 +35,7 @@ fn an_open_request_reaches_the_viewer_and_shows_the_file_at_its_line() {
 #[test]
 fn an_open_request_without_a_line_round_trips() {
     let (_dir, path, _guard, rx) = listening();
-    let req = Request::Open { path: "/tmp/a b/ü.rs".into(), line: None };
+    let req = Request::Open { path: "/tmp/a b/ü.rs".into(), line: None, base: Some("0123abcd".into()) };
 
     send(&path, &req).unwrap();
 
@@ -52,7 +52,7 @@ fn unknown_and_malformed_lines_are_ignored() {
     drop(conn);
 
     let got = rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert_eq!(got, Request::Open { path: "/x".into(), line: Some(3) }, "unknown fields are ignored too");
+    assert_eq!(got, Request::Open { path: "/x".into(), line: Some(3), base: None }, "unknown fields are ignored too");
     assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
@@ -73,4 +73,21 @@ fn socket_paths_are_private_short_and_per_pane() {
     assert!(a.as_os_str().len() < 104, "macOS's limit for socket paths: {}", a.display());
     let mode = std::os::unix::fs::PermissionsExt::mode(&a.parent().unwrap().metadata().unwrap().permissions());
     assert_eq!(mode & 0o777, 0o700);
+}
+
+#[test]
+fn a_baseline_request_round_trips_and_only_carries_a_hash() {
+    let (_dir, path, _guard, rx) = listening();
+
+    send(&path, &Request::Baseline { base: Some("4f2a9c0e".into()) }).unwrap();
+    send(&path, &Request::Baseline { base: None }).unwrap();
+    let mut conn = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    conn.write_all(b"{\"type\":\"baseline\",\"base\":\"--output=/tmp/x\"}\n").unwrap();
+    drop(conn);
+
+    let got: Vec<Request> = (0..3).map(|_| rx.recv_timeout(Duration::from_secs(2)).unwrap()).collect();
+    assert_eq!(
+        got,
+        [Request::Baseline { base: Some("4f2a9c0e".into()) }, Request::Baseline { base: None }, Request::Baseline { base: None }]
+    );
 }

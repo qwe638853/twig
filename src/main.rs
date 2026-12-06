@@ -8,7 +8,7 @@ use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, new_deboun
 use twig::env::Env;
 use twig::tree::{Effect, Msg, TreeApp};
 
-const USAGE: &str = "usage: twig tree [--follow PANE] [--width RATIO] [--find] [DIR]\n       twig view [--height RATIO]\n       twig setup-rex [--remove] [--no-reload]";
+const USAGE: &str = "usage: twig tree [--follow PANE] [--width RATIO] [--find] [--theme NAME] [DIR]\n       twig view [--height RATIO] [--theme NAME]\n       twig setup-rex [--remove] [--no-reload]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -39,12 +39,14 @@ fn main() -> ExitCode {
     let mut width = None;
     let mut follow = None;
     let mut find = false;
+    let mut theme = None;
     let mut rest = args[1..].iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             // The pane to follow; used from ticket 03 on.
             "--follow" => follow = rest.next().cloned(),
             "--find" => find = true,
+            "--theme" => theme = rest.next().cloned(),
             "--width" => width = rest.next().and_then(|w| w.parse::<f64>().ok()).filter(|w| (0.05..=0.95).contains(w)),
             s if s.starts_with('-') => {
                 eprintln!("twig: unknown option {s}\n{USAGE}");
@@ -57,7 +59,7 @@ fn main() -> ExitCode {
     if let Some(ratio) = width {
         settle_split("horizontal", ratio);
     }
-    match run_tree(&dir, follow.as_deref(), find) {
+    match run_tree(&dir, follow.as_deref(), find, theme) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("twig: {e}");
@@ -66,7 +68,13 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool) -> std::io::Result<()> {
+/// What the tree asks of its tab's viewer, in order.
+enum ViewerJob {
+    Open(PathBuf, Option<u32>, bool),
+    Baseline(Option<String>),
+}
+
+fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Option<String>) -> std::io::Result<()> {
     let env = Env::from_user();
     let (tx, rx) = mpsc::channel::<Msg>();
     let mut app = TreeApp::new(dir, &env);
@@ -111,16 +119,39 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool) -> std::io:
     });
 
     // Opening files in the viewer, one at a time, so two quick opens can't start two viewers.
-    let (view_tx, view_rx) = mpsc::channel::<(PathBuf, Option<u32>, bool)>();
+    let (view_tx, view_rx) = mpsc::channel::<ViewerJob>();
     let notice_tx = tx.clone();
     let tree_block = std::env::var("REX_BLOCK").unwrap_or_default();
     let terminal = follow.map(str::to_string);
     thread::spawn(move || {
-        while let Ok((path, line, focus)) = view_rx.recv() {
-            if let Err(why) = twig::rex::open_in_viewer(&tree_block, terminal.as_deref(), &path, line, focus)
-                && notice_tx.send(Msg::Notice(why)).is_err()
-            {
-                break;
+        let link = twig::rex::ViewerLink { tree: &tree_block, terminal: terminal.as_deref(), theme: theme.as_deref() };
+        let mut base = None;
+        // The viewer last reached; baseline updates go only there and never open one.
+        let mut socket: Option<PathBuf> = None;
+        while let Ok(job) = view_rx.recv() {
+            match job {
+                ViewerJob::Open(path, line, focus) => {
+                    let req = twig::protocol::Request::Open { path, line, base: base.clone() };
+                    match twig::rex::open_in_viewer(&link, &req, focus) {
+                        Ok(s) => socket = Some(s),
+                        Err(why) => {
+                            if notice_tx.send(Msg::Notice(why)).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                ViewerJob::Baseline(new) => {
+                    if new == base {
+                        continue;
+                    }
+                    base = new;
+                    if let Some(s) = &socket
+                        && twig::protocol::send(s, &twig::protocol::Request::Baseline { base: base.clone() }).is_err()
+                    {
+                        socket = None;
+                    }
+                }
             }
         }
     });
@@ -163,7 +194,10 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool) -> std::io:
                         });
                     }
                     Effect::Open(path, line, focus) => {
-                        let _ = view_tx.send((path, line, focus));
+                        let _ = view_tx.send(ViewerJob::Open(path, line, focus));
+                    }
+                    Effect::Baseline(base) => {
+                        let _ = view_tx.send(ViewerJob::Baseline(base));
                     }
                     Effect::SendText(block, text) => {
                         thread::spawn(move || twig::actions::send_text(&block, &text));
@@ -279,9 +313,11 @@ fn settle_split(direction: &'static str, ratio: f64) {
 
 fn view(args: &[String]) -> ExitCode {
     let mut height = None;
+    let mut theme = None;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
+            "--theme" => theme = rest.next().cloned(),
             "--height" => height = rest.next().and_then(|h| h.parse::<f64>().ok()).filter(|h| (0.05..=0.95).contains(h)),
             s => {
                 eprintln!("twig: unexpected {s}\n{USAGE}");
@@ -292,7 +328,7 @@ fn view(args: &[String]) -> ExitCode {
     if let Some(ratio) = height {
         settle_split("vertical", ratio);
     }
-    match run_viewer() {
+    match run_viewer(theme) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("twig: {e}");
@@ -301,11 +337,11 @@ fn view(args: &[String]) -> ExitCode {
     }
 }
 
-fn run_viewer() -> std::io::Result<()> {
+fn run_viewer(theme: Option<String>) -> std::io::Result<()> {
     use twig::viewer::{Effect, Msg, ViewerApp};
     let me = std::env::var("REX_BLOCK").unwrap_or_default();
     let (tx, rx) = mpsc::channel::<Msg>();
-    let mut app = ViewerApp::new();
+    let mut app = ViewerApp::new(&Env::from_user()).with_theme(theme);
 
     // Requests from trees, through the socket named after this pane.
     let (req_tx, req_rx) = mpsc::channel();
@@ -319,11 +355,28 @@ fn run_viewer() -> std::io::Result<()> {
         }
     });
 
+    // Keys, mouse and colour-scheme reports, read by twig's own parser (see `twig::input`).
     let input_tx = tx.clone();
     thread::spawn(move || {
-        while let Ok(ev) = ratatui::crossterm::event::read() {
-            if input_tx.send(Msg::Input(ev)).is_err() {
+        use std::io::Read;
+        let mut stdin = std::io::stdin().lock();
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while let Ok(n) = stdin.read(&mut chunk) {
+            if n == 0 {
                 break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            let (inputs, used) = twig::input::parse(&buf, false);
+            buf.drain(..used);
+            for input in inputs {
+                let msg = match input {
+                    twig::input::Input::Event(ev) => Msg::Input(ev),
+                    twig::input::Input::Scheme(s) => Msg::Scheme(s),
+                };
+                if input_tx.send(msg).is_err() {
+                    return;
+                }
             }
         }
     });
@@ -343,6 +396,11 @@ fn run_viewer() -> std::io::Result<()> {
 
     let mut terminal = ratatui::init();
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
+    {
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_ON.as_bytes());
+        let _ = std::io::stdout().flush();
+    }
     let result = (|| -> std::io::Result<()> {
         loop {
             for effect in app.take_effects() {
@@ -376,6 +434,10 @@ fn run_viewer() -> std::io::Result<()> {
             }
         }
     })();
+    {
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_OFF.as_bytes());
+    }
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
     ratatui::restore();
     result

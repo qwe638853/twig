@@ -4,6 +4,8 @@ pub mod actions;
 pub mod env;
 pub mod finder;
 pub mod git;
+pub mod highlight;
+pub mod input;
 pub mod protocol;
 pub mod rex;
 pub mod setup;

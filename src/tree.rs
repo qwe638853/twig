@@ -47,6 +47,8 @@ pub enum Effect {
     Copy(String),
     ShowInFileManager(PathBuf),
     OpenDefault(PathBuf),
+    /// Tell the viewer what the baseline is now: a commit, or HEAD when `None`.
+    Baseline(Option<String>),
 }
 
 /// Runs one effect to completion and returns the message carrying its result.
@@ -57,7 +59,7 @@ pub fn run_effect(effect: Effect, env: &Env, lines: &mut git::LineCache) -> Opti
             let files = finder::list_files(&root, env);
             Some(Msg::Files(root, files))
         }
-        Effect::Watch(_) | Effect::Open(..) | Effect::SendText(..) | Effect::Copy(_) | Effect::ShowInFileManager(_) | Effect::OpenDefault(_) => None,
+        _ => None,
     }
 }
 
@@ -139,6 +141,7 @@ impl TreeApp {
                     self.message = Some(why.clone());
                 }
                 self.git = *snap;
+                self.effects.push(Effect::Baseline(self.git.base.as_ref().map(|b| b.commit.clone())));
                 self.rebuild();
                 if let Some(f) = self.finder.as_mut() {
                     f.rank(&self.git);
