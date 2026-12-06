@@ -57,6 +57,27 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// The command that opens `path` at `line` in the user's editor: `$EDITOR` (split on spaces,
+/// so `code -w` works) when set, else `nvim` when `on_path` finds it, else `vi`.
+pub fn editor_command(editor: Option<&str>, on_path: impl Fn(&str) -> bool, path: &Path, line: usize) -> Vec<std::ffi::OsString> {
+    let mut cmd: Vec<std::ffi::OsString> = match editor.map(str::trim).filter(|e| !e.is_empty()) {
+        Some(e) => e.split_whitespace().map(Into::into).collect(),
+        None if on_path("nvim") => vec!["nvim".into()],
+        None => vec!["vi".into()],
+    };
+    cmd.push(format!("+{line}").into());
+    cmd.push(path.as_os_str().to_owned());
+    cmd
+}
+
+/// Whether an executable called `name` is on `$PATH`.
+pub fn on_path(name: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| dir.join(name).metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+    })
+}
+
 /// Types `text` into Rex pane `block` without pressing Enter; focus doesn't move.
 pub fn send_text(block: &str, text: &str) -> bool {
     // Through stdin, so a text starting with `-` can't be read as an option.

@@ -131,7 +131,11 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
         while let Ok(job) = view_rx.recv() {
             match job {
                 ViewerJob::Open(open) => {
-                    let req = twig::protocol::Request::Open { path: open.path, line: open.line, diff: open.diff, base: base.clone() };
+                    let req = if open.edit {
+                        twig::protocol::Request::Edit { path: open.path, line: open.line }
+                    } else {
+                        twig::protocol::Request::Open { path: open.path, line: open.line, diff: open.diff, base: base.clone() }
+                    };
                     match twig::rex::open_in_viewer(&link, &req, open.focus) {
                         Ok(s) => socket = Some(s),
                         Err(why) => {
@@ -356,16 +360,49 @@ fn run_viewer(theme: Option<String>) -> std::io::Result<()> {
     });
 
     // Keys, mouse and colour-scheme reports, read by twig's own parser (see `twig::input`).
+    // While the editor runs in this pane the reader must let go of the terminal, or it would
+    // take the editor's keys: it waits in poll() on stdin and a pipe, and a byte on the pipe
+    // pauses it until told to go on.
     let input_tx = tx.clone();
+    let mut fds = [0; 2];
+    // SAFETY: pipe() fills the two-element array it is given.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let (pause_r, pause_w) = (fds[0], fds[1]);
+    let (paused_tx, paused_rx) = mpsc::channel::<()>();
+    let (resume_tx, resume_rx) = mpsc::channel::<()>();
     thread::spawn(move || {
-        use std::io::Read;
-        let mut stdin = std::io::stdin().lock();
         let mut buf: Vec<u8> = Vec::new();
         let mut chunk = [0u8; 1024];
-        while let Ok(n) = stdin.read(&mut chunk) {
-            if n == 0 {
+        loop {
+            let mut polled = [
+                libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: pause_r, events: libc::POLLIN, revents: 0 },
+            ];
+            // SAFETY: two valid pollfds; no timeout, so this only wakes on input.
+            if unsafe { libc::poll(polled.as_mut_ptr(), 2, -1) } < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
                 break;
             }
+            if polled[1].revents != 0 {
+                let mut b = [0u8; 1];
+                // SAFETY: reading one byte into a one-byte buffer.
+                unsafe { libc::read(pause_r, b.as_mut_ptr().cast(), 1) };
+                buf.clear();
+                if paused_tx.send(()).is_err() || resume_rx.recv().is_err() {
+                    break;
+                }
+                continue;
+            }
+            // SAFETY: reading into the chunk buffer, at most its length.
+            let n = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
+            if n <= 0 {
+                break;
+            }
+            let n = n as usize;
             buf.extend_from_slice(&chunk[..n]);
             let (inputs, used) = twig::input::parse(&buf, false);
             buf.drain(..used);
@@ -420,6 +457,35 @@ fn run_viewer(theme: Option<String>) -> std::io::Result<()> {
                     }
                     Effect::OpenDefault(path) => {
                         thread::spawn(move || twig::actions::open_default(&path));
+                    }
+                    Effect::Edit(path, line) => {
+                        // Take the terminal back from the input reader, hand it to the editor,
+                        // then set everything up again and show the file as the editor left it.
+                        // SAFETY: writing one byte from a one-byte buffer to our own pipe.
+                        unsafe { libc::write(pause_w, b"p".as_ptr().cast(), 1) };
+                        let _ = paused_rx.recv();
+                        {
+                            use std::io::Write;
+                            let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_OFF.as_bytes());
+                        }
+                        let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
+                        ratatui::restore();
+                        let editor = std::env::var("EDITOR").ok();
+                        let cmd = twig::actions::editor_command(editor.as_deref(), twig::actions::on_path, &path, line);
+                        let ran = std::process::Command::new(&cmd[0]).args(&cmd[1..]).status();
+                        terminal = ratatui::init();
+                        let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
+                        {
+                            use std::io::Write;
+                            let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_ON.as_bytes());
+                            let _ = std::io::stdout().flush();
+                        }
+                        let _ = terminal.clear();
+                        let _ = resume_tx.send(());
+                        app.handle(Msg::FsChanged(vec![path]));
+                        if let Err(e) = ran {
+                            app.handle(Msg::Notice(format!("can't run {}: {e}", cmd[0].to_string_lossy())));
+                        }
                     }
                 }
             }

@@ -117,6 +117,7 @@ pub struct Tree {
     sent: Vec<Sent>,
     baselines: Vec<Option<String>>,
     diffs: Vec<PathBuf>,
+    edits: Vec<PathBuf>,
     terminal: Terminal<TestBackend>,
 }
 
@@ -141,7 +142,7 @@ impl Tree {
 
     fn build(app: TreeApp, width: u16, height: u16) -> Self {
         let env = isolated_env();
-        let mut tree = Tree { app, env, lines: twig::git::LineCache::default(), git_runs: 0, watched: None, opened: Vec::new(), sent: Vec::new(), baselines: Vec::new(), diffs: Vec::new(), terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
+        let mut tree = Tree { app, env, lines: twig::git::LineCache::default(), git_runs: 0, watched: None, opened: Vec::new(), sent: Vec::new(), baselines: Vec::new(), diffs: Vec::new(), edits: Vec::new(), terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
         tree.settle();
         tree.screen(); // the runtime draws once before any input arrives
         tree
@@ -158,6 +159,7 @@ impl Tree {
                 match &e {
                     twig::tree::Effect::RefreshGit(..) => self.git_runs += 1,
                     twig::tree::Effect::Watch(root) => self.watched = Some(root.clone()),
+                    twig::tree::Effect::Open(o) if o.edit => self.edits.push(o.path.clone()),
                     twig::tree::Effect::Open(o) if o.diff => self.diffs.push(o.path.clone()),
                     twig::tree::Effect::Open(o) => self.opened.push((o.path.clone(), o.line, o.focus)),
                     twig::tree::Effect::ListFiles(_) => {}
@@ -212,6 +214,11 @@ impl Tree {
             self.send(Msg::Input(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))));
         }
         self
+    }
+
+    /// The files the tree asked the viewer to hand to the editor.
+    pub fn edits(&self) -> &[PathBuf] {
+        &self.edits
     }
 
     /// The files whose diff the tree asked the viewer to show (always with focus).
@@ -438,6 +445,8 @@ impl Viewer {
             "tab" => KeyCode::Tab,
             "pgdn" => KeyCode::PageDown,
             "pgup" => KeyCode::PageUp,
+            "enter" => KeyCode::Enter,
+            "backspace" => KeyCode::Backspace,
             s if s.chars().count() == 1 => KeyCode::Char(s.chars().next().unwrap()),
             other => panic!("unknown key {other}"),
         };
@@ -598,5 +607,20 @@ impl Viewer {
     /// The background colour of the first cell of the content line starting with `prefix`.
     pub fn bg_of_line(&mut self, prefix: &str) -> Color {
         self.cell_of_line(prefix).bg
+    }
+}
+
+impl Viewer {
+    /// Types each character of `text` as a key press.
+    pub fn type_text(&mut self, text: &str) -> &mut Self {
+        for c in text.chars() {
+            self.send(twig::viewer::Msg::Input(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))));
+        }
+        self
+    }
+
+    /// The bottom line of the pane.
+    pub fn status_line(&mut self) -> String {
+        self.screen().last().cloned().unwrap_or_default().trim().to_string()
     }
 }

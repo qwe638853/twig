@@ -60,6 +60,8 @@ pub struct Open {
     pub focus: bool,
     /// Show the diff against the baseline rather than the contents.
     pub diff: bool,
+    /// Hand the file to the editor in the viewer's pane.
+    pub edit: bool,
 }
 
 /// Runs one effect to completion and returns the message carrying its result.
@@ -232,6 +234,11 @@ impl TreeApp {
             KeyCode::Enter => self.activate(),
             KeyCode::Char(' ' | 'o') => self.open_selected(false, false),
             KeyCode::Char('d') if !ctrl => self.open_selected(true, true),
+            KeyCode::Char('e') => {
+                if let Some(row) = self.selected_row().filter(|r| !r.is_dir) {
+                    self.effects.push(Effect::Open(Open { path: row.path.clone(), line: None, focus: true, diff: false, edit: true }));
+                }
+            }
             _ => {}
         }
     }
@@ -303,7 +310,7 @@ impl TreeApp {
                 return;
             }
             Outcome::Reveal(path) => (path, None),
-            Outcome::Open(path, line) => (path.clone(), Some(Effect::Open(Open { path, line, focus: true, diff: false }))),
+            Outcome::Open(path, line) => (path.clone(), Some(Effect::Open(Open { path, line, focus: true, diff: false, edit: false }))),
         };
         self.finder = None;
         self.reveal(&path);
@@ -473,7 +480,7 @@ impl TreeApp {
     /// Opens the selected file, or its diff, in the viewer; folders are left alone.
     fn open_selected(&mut self, focus: bool, diff: bool) {
         if let Some(row) = self.selected_row().filter(|r| !r.is_dir) {
-            self.effects.push(Effect::Open(Open { path: row.path.clone(), line: None, focus, diff }));
+            self.effects.push(Effect::Open(Open { path: row.path.clone(), line: None, focus, diff, edit: false }));
         }
     }
 

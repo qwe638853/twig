@@ -28,6 +28,8 @@ pub enum Msg {
     FsChanged(Vec<PathBuf>),
     /// The terminal's colour scheme, reported at start and whenever it changes.
     Scheme(Scheme),
+    /// Something for the bottom line, such as why the editor didn't start.
+    Notice(String),
 }
 
 /// Work the viewer asks its runtime to do.
@@ -38,6 +40,8 @@ pub enum Effect {
     /// Move focus to the tree in this Rex tab.
     FocusTree,
     OpenDefault(PathBuf),
+    /// Hand the file to the editor at this line (1-based), in this pane, then come back.
+    Edit(PathBuf, usize),
 }
 
 /// What a viewer tab shows.
@@ -157,6 +161,17 @@ pub struct ViewerApp {
     /// The folders being watched.
     watched: Vec<PathBuf>,
     effects: Vec<Effect>,
+    /// The pane's width as of the last draw.
+    width: usize,
+    /// Whether long lines wrap (`w`).
+    wrap: bool,
+    /// The search being typed after `/`.
+    prompt: Option<String>,
+    /// The last search, and the line of its current match in what is shown.
+    search: Option<String>,
+    hit: Option<usize>,
+    /// A note for the bottom line, until the next key.
+    message: Option<String>,
     quit: bool,
 }
 
@@ -173,6 +188,12 @@ impl ViewerApp {
             strip: Vec::new(),
             watched: Vec::new(),
             effects: Vec::new(),
+            width: 0,
+            wrap: false,
+            prompt: None,
+            search: None,
+            hit: None,
+            message: None,
             quit: false,
         }
     }
@@ -193,6 +214,11 @@ impl ViewerApp {
                 }
             }
             Msg::Request(Request::Baseline { base }) => self.set_base(base),
+            Msg::Request(Request::Edit { path, line }) => {
+                self.open(path.clone(), line);
+                let line = line.map_or_else(|| self.current_line(), |l| l.max(1) as usize);
+                self.effects.push(Effect::Edit(path, line));
+            }
             Msg::Scheme(scheme) if scheme != self.scheme => {
                 self.scheme = scheme;
                 for tab in &mut self.tabs {
@@ -200,6 +226,7 @@ impl ViewerApp {
                 }
             }
             Msg::Scheme(_) => {}
+            Msg::Notice(text) => self.message = Some(text),
             Msg::Input(Event::Key(key)) if key.kind != KeyEventKind::Release => self.key(key),
             Msg::Input(Event::Mouse(mouse)) => self.mouse(mouse),
             Msg::Input(_) => {}
@@ -314,6 +341,11 @@ impl ViewerApp {
     }
 
     fn key(&mut self, key: KeyEvent) {
+        self.message = None;
+        if self.prompt.is_some() {
+            self.prompt_key(key);
+            return;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let page = self.height.max(1) as isize;
         let half = (self.height / 2).max(1) as isize;
@@ -338,6 +370,18 @@ impl ViewerApp {
             }
             KeyCode::Char('x') => self.close_tab(),
             KeyCode::Char('d') => self.toggle_diff(),
+            KeyCode::Char('/') => self.prompt = Some(String::new()),
+            KeyCode::Char('n') => self.find_next(true),
+            KeyCode::Char('N') => self.find_next(false),
+            KeyCode::Char('w') => {
+                self.wrap = !self.wrap;
+                self.clamp();
+            }
+            KeyCode::Char('e') => {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    self.effects.push(Effect::Edit(tab.path.clone(), self.current_line()));
+                }
+            }
             KeyCode::Char('O') => {
                 if let Some(tab) = self.tabs.get(self.active) {
                     self.effects.push(Effect::OpenDefault(tab.path.clone()));
@@ -345,6 +389,95 @@ impl ViewerApp {
             }
             _ => {}
         }
+    }
+
+    /// Typing a search: Enter looks for it from the top line down, Esc gives up.
+    fn prompt_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(prompt) = self.prompt.as_mut() else { return };
+        match key.code {
+            KeyCode::Esc => self.prompt = None,
+            KeyCode::Char('c' | 'g') if ctrl => self.prompt = None,
+            KeyCode::Char('u') if ctrl => prompt.clear(),
+            KeyCode::Backspace => {
+                prompt.pop();
+            }
+            KeyCode::Enter => {
+                let query = self.prompt.take().unwrap_or_default();
+                if query.is_empty() {
+                    return;
+                }
+                self.search = Some(query);
+                let from = self.tabs.get(self.active).map_or(0, |t| t.scroll);
+                self.find_from(from, true);
+            }
+            KeyCode::Char(c) if !ctrl => prompt.push(c),
+            _ => {}
+        }
+    }
+
+    /// The line (1-based) the reader is on: the current match or the line opened at when it
+    /// is on screen, else the top line.
+    fn current_line(&self) -> usize {
+        let Some(tab) = self.tabs.get(self.active) else { return 1 };
+        let on_screen = |i: &usize| (tab.scroll..tab.scroll + self.height.max(1)).contains(i);
+        let at = if tab.diff_mode { None } else { self.hit.filter(on_screen).or(tab.mark.filter(on_screen)) };
+        at.unwrap_or(tab.scroll) + 1
+    }
+
+    /// What is shown in the active viewer tab, line by line: its contents or its diff.
+    fn shown(&self) -> &[String] {
+        let Some(tab) = self.tabs.get(self.active) else { return &[] };
+        match (&tab.body, &tab.diff, tab.diff_mode) {
+            (_, Some(Ok(diff)), true) => diff,
+            (Body::Text { lines, .. }, _, false) => lines,
+            _ => &[],
+        }
+    }
+
+    /// `n` / `N`: the next or previous match after the current one.
+    fn find_next(&mut self, forward: bool) {
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        if self.search.is_none() {
+            self.message = Some("no search yet: press / to search".into());
+            return;
+        }
+        let len = self.shown().len().max(1);
+        let from = match (self.hit, forward) {
+            (Some(h), true) => (h + 1) % len,
+            (Some(h), false) => (h + len - 1) % len,
+            (None, _) => tab.scroll,
+        };
+        self.find_from(from, forward);
+    }
+
+    /// Moves to the first line from `from` (going on round the end) holding the search.
+    fn find_from(&mut self, from: usize, forward: bool) {
+        let Some(query) = self.search.clone() else { return };
+        let lines = self.shown();
+        let n = lines.len();
+        let matching: Vec<usize> = (0..n).filter(|&i| !find_in(&lines[i], &query).is_empty()).collect();
+        let next = if forward {
+            matching.iter().find(|&&i| i >= from).or(matching.first())
+        } else {
+            matching.iter().rev().find(|&&i| i <= from).or(matching.last())
+        };
+        let Some(&i) = next else {
+            self.hit = None;
+            self.message = Some(format!("no match for {query}"));
+            return;
+        };
+        let rank = matching.iter().position(|&m| m == i).unwrap_or(0) + 1;
+        self.message = Some(format!("/{query}  {rank} of {}", matching.len()));
+        self.hit = Some(i);
+        let third = self.height / 3;
+        let height = self.height.max(1);
+        if let Some(tab) = self.tabs.get_mut(self.active)
+            && !(tab.scroll..tab.scroll + height).contains(&i)
+        {
+            tab.scroll = i.saturating_sub(third);
+        }
+        self.clamp();
     }
 
     fn mouse(&mut self, mouse: MouseEvent) {
@@ -369,17 +502,38 @@ impl ViewerApp {
 
     /// Keeps the active viewer tab from scrolling past its last screenful.
     fn clamp(&mut self) {
-        let diff = self.tabs.get(self.active).is_some_and(|t| t.diff_mode);
-        let height = self.height_for(diff);
+        let max = self.max_scroll();
         if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.scroll = tab.scroll.min(tab.line_count().saturating_sub(height));
+            tab.scroll = tab.scroll.min(max);
         }
+    }
+
+    /// The highest top line that still fills the screen; with wrapping, long lines count
+    /// for as many rows as they take.
+    fn max_scroll(&self) -> usize {
+        let Some(tab) = self.tabs.get(self.active) else { return 0 };
+        let height = self.height_for(tab.diff_mode);
+        let count = tab.line_count();
+        if !self.wrap || tab.diff_mode || self.width == 0 {
+            return count.saturating_sub(height);
+        }
+        let room = text_room(self.width, count);
+        let lines = self.shown();
+        let mut rows = 0;
+        for i in (0..count).rev() {
+            rows += rows_for(&lines[i], room);
+            if rows > height {
+                return i + 1;
+            }
+        }
+        0
     }
 
     fn switch_by(&mut self, delta: isize) {
         let n = self.tabs.len() as isize;
         if n > 0 {
             self.active = (self.active as isize + delta).rem_euclid(n) as usize;
+            self.hit = None;
         }
     }
 
@@ -403,10 +557,22 @@ impl ViewerApp {
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
         let width = area.width as usize;
+        self.width = width;
         let mut lines = vec![self.strip_line()];
+        // The bottom line: the search being typed, else a note, else (later) the 2 MB notice.
+        let mut footer = match (&self.prompt, &self.message) {
+            (Some(p), _) => Some(Line::from(vec![Span::styled("/", Style::new().fg(Color::Cyan)), Span::raw(printable(p))])),
+            (None, Some(m)) => Some(Line::styled(printable(m), Style::new().fg(Color::DarkGray))),
+            (None, None) => None,
+        };
         // Known even with nothing to scroll, so the first file opened at a line lands right.
         self.height = (area.height as usize).saturating_sub(1);
-        let (scheme, theme, base_name) = (self.scheme, self.theme.clone(), self.base_name());
+        let (scheme, theme, base_name, wrap) = (self.scheme, self.theme.clone(), self.base_name(), self.wrap);
+        let query = self.search.clone();
+        let hit = self.hit;
+        if footer.is_some() || self.tabs.get(self.active).is_some_and(|t| matches!(t.body, Body::Text { truncated: true, .. }) && !t.diff_mode) {
+            self.height = self.height.saturating_sub(1);
+        }
         let Some(tab) = self.tabs.get_mut(self.active) else {
             lines.push(Line::styled("no file open", Style::new().fg(Color::DarkGray)));
             frame.render_widget(Paragraph::new(lines), area);
@@ -421,25 +587,34 @@ impl ViewerApp {
                     lines.push(Line::styled(format!("no differences against {}", printable(&base_name)), dim));
                 }
                 Some(Ok(diff)) => {
-                    for l in diff.iter().skip(tab.scroll).take(height) {
-                        lines.push(diff_line(l, width, scheme));
+                    for (i, l) in diff.iter().enumerate().skip(tab.scroll).take(height) {
+                        let hits = query.as_deref().map(|q| find_in(l, q)).unwrap_or_default();
+                        lines.push(diff_line(l, width, scheme, &hits, hit == Some(i)));
                     }
                 }
                 Some(Err(why)) => lines.push(Line::styled(format!("can't diff {}: {}", printable(&tab.name()), printable(why)), dim)),
                 None => {}
+            }
+            if let Some(f) = footer {
+                lines.resize(area.height.saturating_sub(1) as usize, Line::default());
+                lines.push(f);
             }
             frame.render_widget(Paragraph::new(lines), area);
             return;
         }
         match &tab.body {
             Body::Text { lines: text, truncated } => {
-                self.height -= usize::from(*truncated).min(self.height);
                 let digits = text.len().max(1).to_string().len();
+                let room = text_room(width, text.len());
                 // Huge files are shown plain; the rest get highlighting from the first draw on.
                 if !*truncated && tab.highlight.is_none() {
                     tab.highlight = FileHighlight::new(&tab.path, text.first().map_or("", String::as_str), scheme, theme.as_deref());
                 }
-                for i in (tab.scroll..text.len()).take(self.height) {
+                let mut rows_left = self.height;
+                for i in tab.scroll..text.len() {
+                    if rows_left == 0 {
+                        break;
+                    }
                     let number = if tab.mark == Some(i) { Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD) } else { dim };
                     let gutter = match tab.marks.get(i).copied().flatten() {
                         Some(LineMark::Added) => Span::styled("▎", Style::new().fg(Color::Green)),
@@ -447,25 +622,36 @@ impl ViewerApp {
                         Some(LineMark::DeletedAfter) => Span::styled("▁", Style::new().fg(Color::Red)),
                         None => Span::raw(" "),
                     };
-                    let mut spans = vec![Span::styled(format!("{:>digits$}", i + 1), number), gutter];
-                    let mut room = width.saturating_sub(digits + 1);
                     let runs: Vec<(Color, String)> = match tab.highlight.as_mut().and_then(|h| h.line(text, i)) {
                         Some(runs) => runs.to_vec(),
                         None => vec![(Color::Reset, text[i].clone())],
                     };
-                    for (colour, run) in runs {
-                        if room == 0 {
+                    let mut cells: Vec<(Style, char)> =
+                        runs.iter().flat_map(|(c, run)| printable(run).chars().map(move |ch| (Style::new().fg(*c), ch)).collect::<Vec<_>>()).collect();
+                    if let Some(q) = &query {
+                        overlay_hits(&mut cells, &find_in(&text[i], q), hit == Some(i));
+                    }
+                    let chunks: Vec<&[(Style, char)]> = if wrap && !cells.is_empty() {
+                        cells.chunks(room.max(1)).collect()
+                    } else {
+                        vec![&cells[..cells.len().min(room)]]
+                    };
+                    for (k, chunk) in chunks.into_iter().enumerate() {
+                        if rows_left == 0 {
                             break;
                         }
-                        let shown: String = printable(&run).chars().take(room).collect();
-                        room -= shown.chars().count();
-                        spans.push(Span::styled(shown, Style::new().fg(colour)));
+                        let mut spans = if k == 0 {
+                            vec![Span::styled(format!("{:>digits$}", i + 1), number), gutter.clone()]
+                        } else {
+                            vec![Span::raw(" ".repeat(digits + 1))]
+                        };
+                        spans.extend(group(chunk));
+                        lines.push(Line::from(spans));
+                        rows_left -= 1;
                     }
-                    lines.push(Line::from(spans));
                 }
-                if *truncated {
-                    lines.resize(area.height.saturating_sub(1) as usize, Line::default());
-                    lines.push(Line::styled(format!("showing the first {}; open it elsewhere to see the rest", human_size(MAX_TEXT)), dim));
+                if *truncated && footer.is_none() {
+                    footer = Some(Line::styled(format!("showing the first {}; open it elsewhere to see the rest", human_size(MAX_TEXT)), dim));
                 }
             }
             Body::Binary { size } => {
@@ -474,6 +660,10 @@ impl ViewerApp {
             Body::Unreadable(why) => {
                 lines.push(Line::styled(format!("can't show {}: {}", printable(&tab.name()), printable(why)), dim));
             }
+        }
+        if let Some(f) = footer {
+            lines.resize(area.height.saturating_sub(1) as usize, Line::default());
+            lines.push(f);
         }
         frame.render_widget(Paragraph::new(lines), area);
     }
@@ -502,7 +692,7 @@ impl ViewerApp {
 
 /// One line of a unified diff: added and removed lines on tinted backgrounds across the
 /// whole width, hunk headers dim.
-fn diff_line(l: &str, width: usize, scheme: Scheme) -> Line<'static> {
+fn diff_line(l: &str, width: usize, scheme: Scheme, hits: &[(usize, usize)], current: bool) -> Line<'static> {
     let (added, removed) = match scheme {
         Scheme::Dark => (Color::Rgb(0x1f, 0x3d, 0x2a), Color::Rgb(0x4b, 0x22, 0x27)),
         Scheme::Light => (Color::Rgb(0xda, 0xfb, 0xe1), Color::Rgb(0xff, 0xeb, 0xe9)),
@@ -517,6 +707,76 @@ fn diff_line(l: &str, width: usize, scheme: Scheme) -> Line<'static> {
     };
     let text: String = printable(&l.replace('\t', "    ")).chars().take(width).collect();
     let pad = width.saturating_sub(Span::raw(&text).width());
-    Line::from(vec![Span::styled(text, style), Span::styled(" ".repeat(pad), style)])
+    let mut cells: Vec<(Style, char)> = text.chars().map(|c| (style, c)).collect();
+    // Hits were found in the line before its tabs were widened; close enough for diffs.
+    overlay_hits(&mut cells, hits, current);
+    let mut spans = group(&cells);
+    spans.push(Span::styled(" ".repeat(pad), style));
+    Line::from(spans)
+}
+
+/// Where `query` occurs in `line`, as character ranges `(start, length)`. Smart case: a query
+/// with no capitals ignores case.
+pub fn find_in(line: &str, query: &str) -> Vec<(usize, usize)> {
+    let fold = !query.chars().any(char::is_uppercase);
+    let norm = |c: char| if fold { c.to_lowercase().next().unwrap_or(c) } else { c };
+    let hay: Vec<char> = line.chars().map(norm).collect();
+    let needle: Vec<char> = query.chars().map(norm).collect();
+    if needle.is_empty() || needle.len() > hay.len() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    let mut i = 0;
+    while i + needle.len() <= hay.len() {
+        if hay[i..i + needle.len()] == needle[..] {
+            hits.push((i, needle.len()));
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    hits
+}
+
+/// Paints search hits over styled characters; the current match stands out more.
+fn overlay_hits(cells: &mut [(Style, char)], hits: &[(usize, usize)], current: bool) {
+    let style = if current {
+        Style::new().fg(Color::Black).bg(Color::Yellow).add_modifier(Modifier::BOLD)
+    } else {
+        Style::new().fg(Color::Black).bg(Color::LightYellow)
+    };
+    for &(start, len) in hits {
+        for cell in cells.iter_mut().skip(start).take(len) {
+            cell.0 = style;
+        }
+    }
+}
+
+/// Styled characters as spans, one per run of the same style.
+fn group(cells: &[(Style, char)]) -> Vec<Span<'static>> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut run = String::new();
+    let mut style = None;
+    for &(st, c) in cells {
+        if style.is_some_and(|s| s != st) {
+            spans.push(Span::styled(std::mem::take(&mut run), style.unwrap_or_default()));
+        }
+        style = Some(st);
+        run.push(c);
+    }
+    if let Some(st) = style {
+        spans.push(Span::styled(run, st));
+    }
+    spans
+}
+
+/// How many characters of text fit beside the line numbers of a `lines`-line file.
+fn text_room(width: usize, lines: usize) -> usize {
+    width.saturating_sub(lines.max(1).to_string().len() + 1).max(1)
+}
+
+/// How many rows `line` takes when wrapped to `room` columns.
+fn rows_for(line: &str, room: usize) -> usize {
+    line.chars().count().div_ceil(room.max(1)).max(1)
 }
 

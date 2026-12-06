@@ -23,6 +23,8 @@ pub enum Request {
     /// Measure gutter marks and diffs against `base`, or HEAD when `None`. Sent whenever the
     /// tree's git state is refreshed, so they follow commits and `b`.
     Baseline { base: Option<BaseRef> },
+    /// Show this file and hand it to the editor at `line` (else the line on screen).
+    Edit { path: PathBuf, line: Option<u32> },
 }
 
 fn base_json(base: &Option<BaseRef>) -> serde_json::Value {
@@ -40,6 +42,7 @@ impl Request {
             })
             .to_string(),
             Request::Baseline { base } => serde_json::json!({ "type": "baseline", "base": base_json(base) }).to_string(),
+            Request::Edit { path, line } => serde_json::json!({ "type": "edit", "path": path.to_string_lossy(), "line": line }).to_string(),
         }
     }
 
@@ -54,6 +57,10 @@ impl Request {
                 base: base_of(&v),
             }),
             "baseline" => Some(Request::Baseline { base: base_of(&v) }),
+            "edit" => Some(Request::Edit {
+                path: PathBuf::from(v["path"].as_str()?),
+                line: v["line"].as_u64().and_then(|n| u32::try_from(n).ok()),
+            }),
             _ => None,
         }
     }
@@ -98,20 +105,21 @@ pub fn socket_path(block: &str) -> std::io::Result<PathBuf> {
 pub fn listen(path: &Path, tx: Sender<Request>) -> std::io::Result<SocketFile> {
     let _ = std::fs::remove_file(path); // left behind by a viewer that crashed
     let listener = UnixListener::bind(path)?;
+    // One connection at a time, so requests arrive in the order they were sent (a baseline
+    // update before the open that follows it). Clients send a line and hang up; one that
+    // stalls is cut off after two seconds.
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let Ok(conn) = conn else { continue };
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                for line in BufReader::new(conn).lines() {
-                    let Ok(line) = line else { break };
-                    if let Some(req) = Request::parse(&line)
-                        && tx.send(req).is_err()
-                    {
-                        break;
-                    }
+            let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            for line in BufReader::new(conn).lines() {
+                let Ok(line) = line else { break };
+                if let Some(req) = Request::parse(&line)
+                    && tx.send(req).is_err()
+                {
+                    return;
                 }
-            });
+            }
         }
     });
     Ok(SocketFile(path.to_path_buf()))

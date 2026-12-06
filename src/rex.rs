@@ -170,7 +170,9 @@ pub struct ViewerLink<'a> {
 /// Shows `path` in this Rex tab's viewer, opening the viewer first if there is none. Returns
 /// the viewer's socket, for baseline updates.
 pub fn open_in_viewer(link: &ViewerLink, req: &crate::protocol::Request, focus: bool) -> Result<PathBuf, String> {
-    let crate::protocol::Request::Open { path, .. } = req else { return Err("viewer: not an open request".into()) };
+    let (crate::protocol::Request::Open { path, .. } | crate::protocol::Request::Edit { path, .. }) = req else {
+        return Err("viewer: not an open request".into());
+    };
     let bin = std::env::current_exe().map_err(|e| format!("can't find twig: {e}"))?;
     let cwd = path.parent().unwrap_or(path);
     let args = serde_json::json!({
