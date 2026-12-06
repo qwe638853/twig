@@ -105,7 +105,7 @@ fn enter_opens_the_file_and_reveals_it_in_the_tree() {
 
     tree.press("/").type_text("b.rs").press("enter");
 
-    assert_eq!(tree.opened(), [(repo.join("src/b.rs"), None)]);
+    assert_eq!(tree.opened(), [(repo.join("src/b.rs"), None, true)]);
     assert_eq!(tree.selected(), "b.rs");
     assert_eq!(tree.rows(), vec!["› docs", "⌄ src", "b.rs", "c.rs", ".gitignore", "a.txt", "z.txt"]);
 }
@@ -118,7 +118,7 @@ fn a_line_number_after_the_name_is_kept_for_the_open_action() {
     tree.press("/").type_text("b.rs:42").press("enter");
     tree.press("/").type_text("src/c.rs:7:13").press("enter");
 
-    assert_eq!(tree.opened(), [(repo.join("src/b.rs"), Some(42)), (repo.join("src/c.rs"), Some(7))]);
+    assert_eq!(tree.opened(), [(repo.join("src/b.rs"), Some(42), true), (repo.join("src/c.rs"), Some(7), true)]);
 }
 
 #[test]

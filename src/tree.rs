@@ -26,6 +26,8 @@ pub enum Msg {
     FollowedClosed,
     /// Go to File's candidates under this project root.
     Files(PathBuf, Vec<PathBuf>),
+    /// Something for the bottom line, such as why the viewer couldn't open.
+    Notice(String),
 }
 
 /// Work the tree asks its runtime to do.
@@ -37,8 +39,8 @@ pub enum Effect {
     Watch(PathBuf),
     /// List the files under this project root for Go to File.
     ListFiles(PathBuf),
-    /// Open this file in the viewer, at a line if one was asked for.
-    Open(PathBuf, Option<u32>),
+    /// Open this file in the viewer, at a line if one was asked for, moving focus there if `.2`.
+    Open(PathBuf, Option<u32>, bool),
     /// Type this text into Rex pane `.0` without pressing Enter.
     SendText(String, String),
     /// Put this text on the clipboard.
@@ -157,6 +159,7 @@ impl TreeApp {
                 self.message = Some("followed terminal closed".into());
             }
             Msg::Input(Event::Mouse(mouse)) if self.finder.is_none() => self.mouse(mouse),
+            Msg::Notice(text) => self.message = Some(text),
             Msg::FollowedCwd(_) | Msg::Input(_) => {}
         }
     }
@@ -212,6 +215,7 @@ impl TreeApp {
             KeyCode::Char('l') | KeyCode::Right => self.expand_or_enter(),
             KeyCode::Char('h') | KeyCode::Left => self.collapse_or_leave(),
             KeyCode::Enter => self.activate(),
+            KeyCode::Char(' ' | 'o') => self.open_selected(false),
             _ => {}
         }
     }
@@ -283,7 +287,7 @@ impl TreeApp {
                 return;
             }
             Outcome::Reveal(path) => (path, None),
-            Outcome::Open(path, line) => (path.clone(), Some(Effect::Open(path, line))),
+            Outcome::Open(path, line) => (path.clone(), Some(Effect::Open(path, line, true))),
         };
         self.finder = None;
         self.reveal(&path);
@@ -436,6 +440,7 @@ impl TreeApp {
         }
     }
 
+    /// Enter: a folder opens or closes; a file opens in the viewer, which takes focus.
     fn activate(&mut self) {
         let Some(row) = self.selected_row() else { return };
         if row.is_dir {
@@ -444,6 +449,15 @@ impl TreeApp {
                 self.expanded.insert(path);
             }
             self.rebuild();
+        } else {
+            self.open_selected(true);
+        }
+    }
+
+    /// Opens the selected file in the viewer; folders are left alone.
+    fn open_selected(&mut self, focus: bool) {
+        if let Some(row) = self.selected_row().filter(|r| !r.is_dir) {
+            self.effects.push(Effect::Open(row.path.clone(), None, focus));
         }
     }
 

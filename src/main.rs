@@ -8,12 +8,12 @@ use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, new_deboun
 use twig::env::Env;
 use twig::tree::{Effect, Msg, TreeApp};
 
-const USAGE: &str = "usage: twig tree [--follow PANE] [--width RATIO] [--find] [DIR]\n       twig setup-rex [--remove] [--no-reload]";
+const USAGE: &str = "usage: twig tree [--follow PANE] [--width RATIO] [--find] [DIR]\n       twig view [--height RATIO]\n       twig setup-rex [--remove] [--no-reload]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("tree") => {}
+        Some("tree" | "view") => {}
         Some("setup-rex") => return setup_rex(&args[1..]),
         Some("-h" | "--help") => {
             println!("{USAGE}");
@@ -31,6 +31,9 @@ fn main() -> ExitCode {
     if std::env::var_os("REX_BLOCK").is_none_or(|v| v.is_empty()) {
         eprintln!("twig needs Rex: run it in a Rex terminal (https://www.superlogical.com/rex)");
         return ExitCode::FAILURE;
+    }
+    if args[0] == "view" {
+        return view(&args[1..]);
     }
     let mut dir = None;
     let mut width = None;
@@ -52,7 +55,7 @@ fn main() -> ExitCode {
     }
     let dir = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
     if let Some(ratio) = width {
-        settle_width(ratio);
+        settle_split("horizontal", ratio);
     }
     match run_tree(&dir, follow.as_deref(), find) {
         Ok(()) => ExitCode::SUCCESS,
@@ -107,6 +110,21 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool) -> std::io:
         }
     });
 
+    // Opening files in the viewer, one at a time, so two quick opens can't start two viewers.
+    let (view_tx, view_rx) = mpsc::channel::<(PathBuf, Option<u32>, bool)>();
+    let notice_tx = tx.clone();
+    let tree_block = std::env::var("REX_BLOCK").unwrap_or_default();
+    let terminal = follow.map(str::to_string);
+    thread::spawn(move || {
+        while let Ok((path, line, focus)) = view_rx.recv() {
+            if let Err(why) = twig::rex::open_in_viewer(&tree_block, terminal.as_deref(), &path, line, focus)
+                && notice_tx.send(Msg::Notice(why)).is_err()
+            {
+                break;
+            }
+        }
+    });
+
     // File-system events, debounced. Kept alive for the life of the tree.
     let fs_tx = tx.clone();
     let watched = std::sync::Arc::new(std::sync::Mutex::new(app.root().to_path_buf()));
@@ -144,8 +162,9 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool) -> std::io:
                             }
                         });
                     }
-                    // The viewer arrives with ticket 08.
-                    Effect::Open(..) => {}
+                    Effect::Open(path, line, focus) => {
+                        let _ = view_tx.send((path, line, focus));
+                    }
                     Effect::SendText(block, text) => {
                         thread::spawn(move || twig::actions::send_text(&block, &text));
                     }
@@ -211,14 +230,15 @@ fn setup_rex(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Reads, and when it differs from `r`, sets the share of the tab taken by the tree in pane `b`.
-const SET_WIDTH: &str = r#"
-local me, want = rex.args.b, rex.args.r
+/// Reads, and when it differs from `r`, sets the share taken by pane `b` of the split of
+/// direction `d` that it is the first half of.
+const SET_RATIO: &str = r#"
+local me, want, dir = rex.args.b, rex.args.r, rex.args.d
 local function first(n) if n.block_id then return n.block_id end return first(n.split.before) end
 local function find(n)
   if not n or not n.split then return nil end
   local s = n.split
-  if s.direction == "horizontal" and s.before.block_id == me then return s end
+  if s.direction == dir and s.before.block_id == me then return s end
   return find(s.before) or find(s.after)
 end
 for _, w in ipairs(rex.session.view{}.windows or {}) do
@@ -226,7 +246,7 @@ for _, w in ipairs(rex.session.view{}.windows or {}) do
     local s = find(l.layout)
     if s then
       if math.abs((s.ratio or 0) - want) > 0.01 then
-        rex.session.resize_pane{ direction = "horizontal", before_block_id = me,
+        rex.session.resize_pane{ direction = dir, before_block_id = me,
                                  after_block_id = first(s.after), ratio = want }
       end
       return { ratio = s.ratio }
@@ -235,23 +255,128 @@ for _, w in ipairs(rex.session.view{}.windows or {}) do
 end
 "#;
 
-/// The Rex Mac app evens out a tab's splits when a pane opens, overriding the ratio the tree
+/// The Rex Mac app evens out a tab's splits when a pane opens, overriding the ratio a pane
 /// was created with: the server keeps 0.25 in a session no app is viewing, but in a viewed tab
 /// the split reads 0.5 within ~20 ms, for `rex split --ratio` too. The likely cause is the app's
 /// "Autobalance splits" setting, which keeps only dividers dragged by hand (not yet verified).
 /// A resize sent after the balancing sticks, so re-apply the width a few times while it settles.
-fn settle_width(ratio: f64) {
+fn settle_split(direction: &'static str, ratio: f64) {
     let Some(me) = std::env::var_os("REX_BLOCK") else { return };
     thread::spawn(move || {
         for wait in [300, 700, 1000] {
             thread::sleep(Duration::from_millis(wait));
             let _ = std::process::Command::new("rex")
-                .args(["do", "-e", SET_WIDTH])
+                .args(["do", "-e", SET_RATIO])
                 .arg(format!("b={}", me.to_string_lossy()))
                 .arg(format!("r={ratio}"))
+                .arg(format!("d={direction}"))
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status();
         }
     });
+}
+
+fn view(args: &[String]) -> ExitCode {
+    let mut height = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--height" => height = rest.next().and_then(|h| h.parse::<f64>().ok()).filter(|h| (0.05..=0.95).contains(h)),
+            s => {
+                eprintln!("twig: unexpected {s}\n{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    if let Some(ratio) = height {
+        settle_split("vertical", ratio);
+    }
+    match run_viewer() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("twig: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_viewer() -> std::io::Result<()> {
+    use twig::viewer::{Effect, Msg, ViewerApp};
+    let me = std::env::var("REX_BLOCK").unwrap_or_default();
+    let (tx, rx) = mpsc::channel::<Msg>();
+    let mut app = ViewerApp::new();
+
+    // Requests from trees, through the socket named after this pane.
+    let (req_tx, req_rx) = mpsc::channel();
+    let _socket = twig::protocol::listen(&twig::protocol::socket_path(&me)?, req_tx)?;
+    let fwd = tx.clone();
+    thread::spawn(move || {
+        while let Ok(req) = req_rx.recv() {
+            if fwd.send(Msg::Request(req)).is_err() {
+                break;
+            }
+        }
+    });
+
+    let input_tx = tx.clone();
+    thread::spawn(move || {
+        while let Ok(ev) = ratatui::crossterm::event::read() {
+            if input_tx.send(Msg::Input(ev)).is_err() {
+                break;
+            }
+        }
+    });
+
+    // The folders of open files, debounced; editors often save by renaming over the file.
+    let fs_tx = tx.clone();
+    let mut watcher = new_debouncer(Duration::from_millis(150), move |res: DebounceEventResult| {
+        if let Ok(DebouncedEventBatch::Events(events)) = res {
+            let paths: Vec<PathBuf> = events.into_iter().map(|e| e.path).collect();
+            if !paths.is_empty() {
+                let _ = fs_tx.send(Msg::FsChanged(paths));
+            }
+        }
+    })
+    .map_err(std::io::Error::other)?;
+    let mut watched: Vec<PathBuf> = Vec::new();
+
+    let mut terminal = ratatui::init();
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
+    let result = (|| -> std::io::Result<()> {
+        loop {
+            for effect in app.take_effects() {
+                match effect {
+                    Effect::Watch(dirs) => {
+                        for d in watched.iter().filter(|d| !dirs.contains(d)) {
+                            let _ = watcher.watcher().unwatch(d);
+                        }
+                        for d in dirs.iter().filter(|d| !watched.contains(d)) {
+                            let _ = watcher.watcher().watch(d, RecursiveMode::NonRecursive);
+                        }
+                        watched = dirs;
+                    }
+                    Effect::FocusTree => {
+                        let me = me.clone();
+                        thread::spawn(move || twig::rex::focus_labelled(&me, "twig"));
+                    }
+                    Effect::OpenDefault(path) => {
+                        thread::spawn(move || twig::actions::open_default(&path));
+                    }
+                }
+            }
+            terminal.draw(|f| app.draw(f))?;
+            let Ok(msg) = rx.recv() else { return Ok(()) };
+            app.handle(msg);
+            while let Ok(msg) = rx.try_recv() {
+                app.handle(msg);
+            }
+            if app.should_quit() {
+                return Ok(());
+            }
+        }
+    })();
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
+    ratatui::restore();
+    result
 }

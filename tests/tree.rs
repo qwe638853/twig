@@ -327,3 +327,49 @@ fn control_characters_in_names_are_drawn_harmlessly() {
     assert!(!screen.contains('\x1b') && !screen.contains('\x07') && !screen.contains('\u{202e}'));
     assert_eq!(tree.rows(), vec!["evil?]0;owned?name", "rtl?txt.exe", "two?lines"]);
 }
+
+#[test]
+fn enter_on_a_file_opens_it_in_the_viewer_and_moves_focus_there() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "").write("b.txt", "");
+    let mut tree = Tree::open(repo.path());
+
+    tree.press_all(&["j", "enter"]);
+
+    assert_eq!(tree.opened(), [(repo.join("b.txt"), None, true)]);
+}
+
+#[test]
+fn space_and_o_open_in_the_viewer_keeping_focus_in_the_tree() {
+    let repo = Repo::new();
+    repo.write("a.txt", "").write("b.txt", "");
+    let mut tree = Tree::open(repo.path());
+
+    tree.press_all(&[" ", "j", "o"]);
+
+    assert_eq!(tree.opened(), [(repo.join("a.txt"), None, false), (repo.join("b.txt"), None, false)]);
+}
+
+#[test]
+fn space_on_a_folder_does_nothing() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "");
+    let mut tree = Tree::open(repo.path());
+
+    tree.press(" ");
+
+    assert!(tree.opened().is_empty());
+    assert_eq!(tree.rows(), vec!["› src"]);
+}
+
+#[test]
+fn a_second_click_on_a_file_opens_it() {
+    let repo = Repo::new();
+    repo.write("a.txt", "");
+    let mut tree = Tree::open(repo.path());
+    let click = ratatui::crossterm::event::MouseEventKind::Down(ratatui::crossterm::event::MouseButton::Left);
+
+    tree.mouse(click, 3, 1);
+
+    assert_eq!(tree.opened(), [(repo.join("a.txt"), None, true)], "a.txt was already selected");
+}

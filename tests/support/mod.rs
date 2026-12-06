@@ -113,7 +113,7 @@ pub struct Tree {
     lines: twig::git::LineCache,
     git_runs: usize,
     watched: Option<PathBuf>,
-    opened: Vec<(PathBuf, Option<u32>)>,
+    opened: Vec<(PathBuf, Option<u32>, bool)>,
     sent: Vec<Sent>,
     terminal: Terminal<TestBackend>,
 }
@@ -156,7 +156,7 @@ impl Tree {
                 match &e {
                     twig::tree::Effect::RefreshGit(..) => self.git_runs += 1,
                     twig::tree::Effect::Watch(root) => self.watched = Some(root.clone()),
-                    twig::tree::Effect::Open(path, line) => self.opened.push((path.clone(), *line)),
+                    twig::tree::Effect::Open(path, line, focus) => self.opened.push((path.clone(), *line, *focus)),
                     twig::tree::Effect::ListFiles(_) => {}
                     twig::tree::Effect::SendText(b, t) => self.sent.push(Sent::Text(b.clone(), t.clone())),
                     twig::tree::Effect::Copy(t) => self.sent.push(Sent::Copy(t.clone())),
@@ -221,8 +221,8 @@ impl Tree {
         self.send(Msg::Input(Event::Mouse(ev)))
     }
 
-    /// The files the tree asked the viewer to open, with their lines.
-    pub fn opened(&self) -> &[(PathBuf, Option<u32>)] {
+    /// The files the tree asked the viewer to open, with their lines and whether to focus it.
+    pub fn opened(&self) -> &[(PathBuf, Option<u32>, bool)] {
         &self.opened
     }
 
@@ -387,4 +387,125 @@ impl Tree {
 pub fn row_name(row: &str) -> String {
     let row = row.trim_start_matches(['│', '›', '⌄', ' ']);
     row.split("  ").next().unwrap_or("").trim().to_string()
+}
+
+/// The viewer driven synchronously and drawn to a test backend.
+pub struct Viewer {
+    app: twig::viewer::ViewerApp,
+    terminal: Terminal<TestBackend>,
+    effects: Vec<twig::viewer::Effect>,
+}
+
+impl Viewer {
+    pub fn new(width: u16, height: u16) -> Self {
+        let mut v = Viewer { app: twig::viewer::ViewerApp::new(), terminal: Terminal::new(TestBackend::new(width, height)).unwrap(), effects: Vec::new() };
+        v.screen();
+        v
+    }
+
+    pub fn send(&mut self, msg: twig::viewer::Msg) -> &mut Self {
+        self.app.handle(msg);
+        self.effects.extend(self.app.take_effects());
+        self.screen(); // the runtime draws after every batch of messages
+        self
+    }
+
+    pub fn open(&mut self, path: &Path) -> &mut Self {
+        self.open_at(path, None)
+    }
+
+    pub fn open_at(&mut self, path: &Path, line: Option<u32>) -> &mut Self {
+        self.send(twig::viewer::Msg::Request(twig::protocol::Request::Open { path: path.to_path_buf(), line }))
+    }
+
+    pub fn press(&mut self, key: &str) -> &mut Self {
+        let code = match key {
+            "esc" => KeyCode::Esc,
+            "tab" => KeyCode::Tab,
+            "pgdn" => KeyCode::PageDown,
+            "pgup" => KeyCode::PageUp,
+            s if s.chars().count() == 1 => KeyCode::Char(s.chars().next().unwrap()),
+            other => panic!("unknown key {other}"),
+        };
+        self.send(twig::viewer::Msg::Input(Event::Key(KeyEvent::new(code, KeyModifiers::NONE))))
+    }
+
+    pub fn press_all(&mut self, keys: &[&str]) -> &mut Self {
+        for k in keys {
+            self.press(k);
+        }
+        self
+    }
+
+    pub fn click(&mut self, column: u16, row: u16) -> &mut Self {
+        let kind = ratatui::crossterm::event::MouseEventKind::Down(ratatui::crossterm::event::MouseButton::Left);
+        let ev = ratatui::crossterm::event::MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+        self.send(twig::viewer::Msg::Input(Event::Mouse(ev)))
+    }
+
+    pub fn changed(&mut self, path: &Path) -> &mut Self {
+        self.send(twig::viewer::Msg::FsChanged(vec![path.to_path_buf()]))
+    }
+
+    /// Every effect asked for so far, oldest first.
+    pub fn effects(&self) -> &[twig::viewer::Effect] {
+        &self.effects
+    }
+
+    pub fn quit_requested(&self) -> bool {
+        self.app.should_quit()
+    }
+
+    /// Every line of the pane, right-trimmed.
+    pub fn screen(&mut self) -> Vec<String> {
+        self.terminal.draw(|f| self.app.draw(f)).unwrap();
+        let buf = self.terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().trim_end().to_string())
+            .collect()
+    }
+
+    /// The viewer-tab strip.
+    pub fn strip(&mut self) -> String {
+        self.screen()[0].trim().to_string()
+    }
+
+    /// The name of the active viewer tab: the strip label drawn reversed.
+    pub fn active(&mut self) -> String {
+        self.terminal.draw(|f| self.app.draw(f)).unwrap();
+        let buf = self.terminal.backend().buffer();
+        (0..buf.area.width)
+            .filter(|&x| buf[(x, 0)].modifier.contains(ratatui::style::Modifier::REVERSED))
+            .map(|x| buf[(x, 0)].symbol().to_string())
+            .collect::<String>()
+            .trim()
+            .to_string()
+    }
+
+    /// The content lines below the strip, right-trimmed, without empty ones at the end.
+    pub fn body(&mut self) -> Vec<String> {
+        let mut lines: Vec<String> = self.screen().into_iter().skip(1).collect();
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        lines
+    }
+
+    /// The first content line.
+    pub fn top(&mut self) -> String {
+        self.body().first().cloned().unwrap_or_default()
+    }
+
+    /// The style of the first cell of the content line starting with `prefix`.
+    pub fn cell_of_line(&mut self, prefix: &str) -> ratatui::buffer::Cell {
+        self.terminal.draw(|f| self.app.draw(f)).unwrap();
+        let buf = self.terminal.backend().buffer().clone();
+        for y in 1..buf.area.height {
+            let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
+            if line.starts_with(prefix) {
+                return buf[(0, y)].clone();
+            }
+        }
+        panic!("no line starting with {prefix:?}");
+    }
 }

@@ -112,6 +112,104 @@ fn file_url(url: &str) -> Option<(&str, PathBuf)> {
     Some((host, PathBuf::from(String::from_utf8_lossy(&out).into_owned())))
 }
 
+/// The label the viewer's pane carries; there is at most one per Rex tab.
+pub const VIEWER_LABEL: &str = "twig viewer";
+
+/// The viewer pane's share of the space it is split from.
+pub const VIEWER_RATIO: f64 = 0.6;
+
+/// Finds the viewer in the tree's Rex tab, focusing it if asked, or opens one above the
+/// followed terminal (or right of the tree when there is none). Returns its pane and whether
+/// it was just created.
+const FIND_OR_OPEN_VIEWER: &str = r#"
+local a = rex.args
+local TERMINAL = "com.superlogical.terminal"
+local blocks = (rex.session.list_blocks{} or {}).blocks or {}
+local me
+for _, b in ipairs(blocks) do if b.block_id == a.tree then me = b end end
+if not me then error("the tree's pane is gone", 0) end
+for _, b in ipairs(blocks) do
+  if b.window_id == me.window_id and b.label == a.label and b.placement == "placed" then
+    if a.focus then rex.session.focus_block{ block_id = b.block_id } end
+    return { viewer = b.block_id, created = false }
+  end
+end
+-- Above the terminal, or (with none) right of the tree. A split's ratio is its first pane's share.
+local function split(anchor, direction, command)
+  local above = direction == "vertical"
+  return rex.session.new_split{
+    anchor_id = anchor, direction = direction, side = above and "before" or "after",
+    ratio = above and a.ratio or 1 - a.ratio, focus = a.focus,
+    layout = { block = { flavor = TERMINAL .. ".shell", label = a.label,
+                         options = { command = command, cwd = a.cwd } } },
+  }
+end
+local res, err
+if a.terminal ~= "" then
+  res, err = split(a.terminal, "vertical", { a.bin, "view", "--height", tostring(a.ratio) })
+end
+if not res then res, err = split(a.tree, "horizontal", { a.bin, "view" }) end
+if not res then error(err or "can't open the viewer", 0) end
+return { viewer = res.block_ids[1], created = true }
+"#;
+
+/// Shows `path` in this Rex tab's viewer, opening the viewer first if there is none.
+pub fn open_in_viewer(tree: &str, terminal: Option<&str>, path: &std::path::Path, line: Option<u32>, focus: bool) -> Result<(), String> {
+    let bin = std::env::current_exe().map_err(|e| format!("can't find twig: {e}"))?;
+    let cwd = path.parent().unwrap_or(path);
+    let args = serde_json::json!({
+        "tree": tree, "terminal": terminal.unwrap_or(""), "label": VIEWER_LABEL, "ratio": VIEWER_RATIO,
+        "focus": focus, "bin": bin.to_string_lossy(), "cwd": cwd.to_string_lossy(),
+    });
+    let out = Command::new("rex")
+        .args(["do", "--json", "-e", FIND_OR_OPEN_VIEWER, "--args"])
+        .arg(args.to_string())
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("can't run rex: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("viewer: {}", err.trim().trim_start_matches("Error: ")));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| "viewer: unexpected reply from rex".to_string())?;
+    let viewer = v["viewer"].as_str().ok_or("viewer: no pane in rex's reply")?;
+    let created = v["created"].as_bool().unwrap_or(false);
+    let socket = crate::protocol::socket_path(viewer).map_err(|e| format!("viewer: {e}"))?;
+    let req = crate::protocol::Request::Open { path: path.to_path_buf(), line };
+    // A new viewer needs a moment to start listening; an existing one answers at once.
+    let tries = if created { 60 } else { 3 };
+    for _ in 0..tries {
+        if crate::protocol::send(&socket, &req).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err("viewer: not answering".into())
+}
+
+/// Moves focus to the pane labelled `label` in pane `me`'s Rex tab, if there is one.
+pub fn focus_labelled(me: &str, label: &str) {
+    const FOCUS: &str = r#"
+local blocks = (rex.session.list_blocks{} or {}).blocks or {}
+local win
+for _, b in ipairs(blocks) do if b.block_id == rex.args.me then win = b.window_id end end
+for _, b in ipairs(blocks) do
+  if win and b.window_id == win and b.label == rex.args.label and b.placement == "placed" then
+    rex.session.focus_block{ block_id = b.block_id }
+    return { focused = b.block_id }
+  end
+end
+"#;
+    let args = serde_json::json!({ "me": me, "label": label });
+    let _ = Command::new("rex")
+        .args(["do", "-e", FOCUS, "--args"])
+        .arg(args.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
