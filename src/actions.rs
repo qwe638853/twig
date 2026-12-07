@@ -135,16 +135,23 @@ pub fn show_in_file_manager(path: &Path) -> Result<(), String> {
 /// Opens `path` with the default application: `open` on macOS, `xdg-open` on a Linux desktop,
 /// else `rex open`, which sends the file to the computer running the Rex app and opens it there.
 pub fn open_default(path: &Path) -> Result<(), String> {
+    let mut why = String::new();
     for cmd in openers(cfg!(target_os = "macos"), has_desktop()) {
-        if quiet(Command::new(cmd[0]).args(&cmd[1..]).arg(path)) {
-            return Ok(());
+        match Command::new(cmd[0]).args(&cmd[1..]).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).output() {
+            Ok(out) if out.status.success() => return Ok(()),
+            Ok(out) => why = last_line(&out.stderr),
+            Err(e) => why = format!("{}: {e}", cmd[0]),
         }
     }
-    Err(if cfg!(target_os = "macos") || has_desktop() {
-        "couldn't open it with the default app".into()
-    } else {
-        "can't open: no desktop here and rex open failed".into()
-    })
+    Err(if why.is_empty() { "couldn't open it with the default app".into() } else { format!("can't open: {why}") })
+}
+
+/// The last non-empty line a tool wrote to stderr, without a leading `Error: `: the reason,
+/// such as Rex saying its app needs Remote Control turned on.
+pub fn last_line(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    crate::tree::printable(line.trim_start_matches("Error: "))
 }
 
 /// The commands `open_default` tries, in order.

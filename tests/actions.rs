@@ -183,3 +183,12 @@ fn open_with_default_app_reaches_the_rex_client_when_this_machine_has_no_desktop
     // A headless Rex server: only the client can open it.
     assert_eq!(openers(false, false), vec![&["rex", "open", "--"][..]]);
 }
+
+#[test]
+fn a_failed_opener_s_own_reason_reaches_the_status_line() {
+    use twig::actions::last_line;
+    let stderr = b"rex open: using Mac\nError: Rex.app is not accepting actions. Turn on Remote Control.\n\n";
+    assert_eq!(last_line(stderr), "Rex.app is not accepting actions. Turn on Remote Control.");
+    assert_eq!(last_line(b"bad \x1b[31mthing\n"), "bad ?[31mthing");
+    assert_eq!(last_line(b""), "");
+}
