@@ -1,0 +1,146 @@
+# Builds and publishes a release when a version tag is pushed:
+#   git tag v0.1.0 && git push origin v0.1.0
+# The tag must match Cargo.toml's version, and CHANGELOG.md must have a section for it.
+# Packaging, notes and the Homebrew formula come from scripts/, which run the same locally.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(scripts/version.sh)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG doesn't match Cargo.toml's version $version"
+            exit 1
+          fi
+          scripts/release-notes.sh "$version" > /dev/null
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build
+        run: |
+          if [[ "$TARGET" == *-linux-musl ]]; then
+            # Statically linked; no C dependencies, so Rust's own linker is enough.
+            export RUSTFLAGS="-C linker=rust-lld -C target-feature=+crt-static"
+          fi
+          cargo build --release --locked --target "$TARGET"
+      - name: Check the binary
+        run: |
+          bin="target/$TARGET/release/twig"
+          "$bin" --version
+          if [[ "$TARGET" == *-linux-musl ]] && ldd "$bin" 2>/dev/null | grep -q "=>"; then
+            echo "::error::$bin is dynamically linked"
+            exit 1
+          fi
+      - name: Package
+        run: scripts/package.sh "$TARGET" "target/$TARGET/release/twig" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twig-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum twig-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 4
+      - name: Publish
+        run: |
+          scripts/release-notes.sh "$VERSION" > notes.md
+          gh release create "v$VERSION" dist/twig-*.tar.gz dist/SHA256SUMS \
+            --title "twig $VERSION" --notes-file notes.md --verify-tag
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS
+
+  homebrew:
+    needs: [check, release]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: Token
+        id: token
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN isn't set, so the Homebrew formula wasn't updated"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.present == 'true'
+      - uses: actions/download-artifact@v4
+        if: steps.token.outputs.present == 'true'
+        with:
+          name: SHA256SUMS
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.present == 'true'
+        with:
+          repository: qwe638853/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - name: Update the formula
+        if: steps.token.outputs.present == 'true'
+        run: |
+          mkdir -p tap/Formula
+          scripts/homebrew-formula.sh "$VERSION" SHA256SUMS > tap/Formula/twig.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/twig.rb
+          git commit -m "twig $VERSION"
+          git push
