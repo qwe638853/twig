@@ -251,8 +251,13 @@ fn mouse(cb: u16, x: u16, y: u16, press: bool) -> Option<Input> {
         _ => MouseButton::Right,
     };
     let kind = match (cb & 64 != 0, cb & 32 != 0, press) {
-        (true, _, _) if cb & 1 == 0 => MouseEventKind::ScrollUp,
-        (true, _, _) => MouseEventKind::ScrollDown,
+        // A trackpad sends sideways steps (66, 67) mixed in with up and down ones.
+        (true, _, _) => match cb & 3 {
+            0 => MouseEventKind::ScrollUp,
+            1 => MouseEventKind::ScrollDown,
+            2 => MouseEventKind::ScrollLeft,
+            _ => MouseEventKind::ScrollRight,
+        },
         (false, true, _) if cb & 3 == 3 => MouseEventKind::Moved,
         (false, true, _) => MouseEventKind::Drag(button),
         (false, false, true) => MouseEventKind::Down(button),
@@ -342,6 +347,28 @@ mod tests {
         assert_eq!(
             keys(b"\x1b[<0;5;1M\x1b[<65;10;10M"),
             vec![Input::Event(Event::Mouse(click)), Input::Event(Event::Mouse(wheel))]
+        );
+    }
+
+    #[test]
+    fn sideways_wheel_is_not_up_or_down() {
+        let kinds = |bytes: &[u8]| -> Vec<MouseEventKind> {
+            keys(bytes)
+                .into_iter()
+                .map(|i| match i {
+                    Input::Event(Event::Mouse(m)) => m.kind,
+                    other => panic!("not a mouse event: {other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(
+            kinds(b"\x1b[<64;1;1M\x1b[<65;1;1M\x1b[<66;1;1M\x1b[<67;1;1M"),
+            vec![
+                MouseEventKind::ScrollUp,
+                MouseEventKind::ScrollDown,
+                MouseEventKind::ScrollLeft,
+                MouseEventKind::ScrollRight
+            ]
         );
     }
 
