@@ -266,3 +266,64 @@ mod tests {
         assert!(parse_event(&pwd_event("file://build-server/home/me"), "block:x", "my-mac.local").is_none());
     }
 }
+
+/// The split that holds the tree, as Rex reports it: which split it is, every pane in the
+/// window, and the tree's share of the split.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeSplit {
+    pub split_id: String,
+    /// Every block in the tree's window, sorted.
+    pub blocks: Vec<String>,
+    pub ratio: f64,
+}
+
+/// Whether going from `before` to `now` was the user resizing the tree (dragging the divider,
+/// Ctrl+Cmd+arrows): the same split, the same panes, a different share. Opening or closing a
+/// pane (and the Mac app evening out the splits after it) changes the panes or the split, so
+/// that new width is not the user's choice and isn't remembered.
+pub fn resized_by_hand(before: Option<&TreeSplit>, now: &TreeSplit) -> bool {
+    before.is_some_and(|b| b.split_id == now.split_id && b.blocks == now.blocks && (b.ratio - now.ratio).abs() > 0.005)
+}
+
+const READ_TREE_SPLIT: &str = r#"
+local me, dir = rex.args.b, rex.args.d
+local function find(n)
+  if not n or not n.split then return nil end
+  local s = n.split
+  if s.direction == dir and s.before.block_id == me then return s end
+  return find(s.before) or find(s.after)
+end
+local function collect(n, out)
+  if not n then return end
+  if n.block_id then out[#out + 1] = n.block_id end
+  if n.split then collect(n.split.before, out); collect(n.split.after, out) end
+end
+for _, w in ipairs(rex.session.view{}.windows or {}) do
+  for _, l in ipairs(w.layers or {}) do
+    local s = find(l.layout)
+    if s then
+      local blocks = {}
+      for _, l2 in ipairs(w.layers or {}) do collect(l2.layout, blocks) end
+      return { split_id = s.split_id, ratio = s.ratio, blocks = blocks }
+    end
+  end
+end
+"#;
+
+/// Reads the split of `direction` whose first half is pane `block`, or None when the pane
+/// isn't the first half of such a split (for example, it is alone in its tab).
+pub fn read_tree_split(block: &str, direction: &str) -> Option<TreeSplit> {
+    let out = Command::new("rex")
+        .args(["do", "--json", "-e", READ_TREE_SPLIT])
+        .arg(format!("b={block}"))
+        .arg(format!("d={direction}"))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let mut blocks: Vec<String> =
+        v["blocks"].as_array()?.iter().filter_map(|b| b.as_str().map(str::to_string)).collect();
+    blocks.sort();
+    Some(TreeSplit { split_id: v["split_id"].as_str()?.to_string(), blocks, ratio: v["ratio"].as_f64()? })
+}

@@ -155,24 +155,34 @@ fn run_tree(
 
     let _keys_watch = watch_keys_conf(tx.clone(), Msg::KeysConf);
 
-    // After the pane is resized (by key or by dragging the divider) and has stayed put for
-    // half a second, read the tree's share of the tab from Rex so it can be remembered. Not
-    // in the first seconds, while the width set at start is still being re-applied over the
-    // Mac app's rebalancing.
+    // After the pane is resized and has stayed put for half a second, look at the tree's split
+    // in Rex. Only a resize by hand (same panes, same split, a new share) is remembered as the
+    // width; a pane opening or closing, and the Mac app evening out the splits after it, isn't.
+    // The first seconds only set the starting point, while the width set at start is still
+    // being re-applied over the Mac app's rebalancing.
     let (resized_tx, resized_rx) = mpsc::channel::<()>();
     let width_tx = tx.clone();
     let started = std::time::Instant::now();
+    let me = std::env::var("REX_BLOCK").unwrap_or_default();
     thread::spawn(move || {
+        // The starting point: the tree's split once the width set at start has settled.
+        let settled = started + Duration::from_secs(3);
+        while let Some(left) = settled.checked_duration_since(std::time::Instant::now()) {
+            if let Err(mpsc::RecvTimeoutError::Disconnected) = resized_rx.recv_timeout(left) {
+                return;
+            }
+        }
+        let mut seen = twig::rex::read_tree_split(&me, "horizontal");
         while resized_rx.recv().is_ok() {
             while resized_rx.recv_timeout(Duration::from_millis(500)).is_ok() {}
-            if started.elapsed() < Duration::from_secs(3) {
-                continue;
-            }
-            if let Some(ratio) = read_ratio("horizontal")
-                && width_tx.send(Msg::Width(ratio)).is_err()
+            let now = twig::rex::read_tree_split(&me, "horizontal");
+            if let Some(now) = &now
+                && twig::rex::resized_by_hand(seen.as_ref(), now)
+                && width_tx.send(Msg::Width(now.ratio)).is_err()
             {
-                break;
+                return;
             }
+            seen = now;
         }
     });
 
@@ -377,36 +387,6 @@ end
 /// the split reads 0.5 within ~20 ms, for `rex split --ratio` too. The likely cause is the app's
 /// "Autobalance splits" setting, which keeps only dividers dragged by hand (not yet verified).
 /// A resize sent after the balancing sticks, so re-apply the width a few times while it settles.
-/// This pane's share of the split of `direction` it is the first half of, as Rex reports it.
-fn read_ratio(direction: &str) -> Option<f64> {
-    const GET_RATIO: &str = r#"
-local me, dir = rex.args.b, rex.args.d
-local function find(n)
-  if not n or not n.split then return nil end
-  local s = n.split
-  if s.direction == dir and s.before.block_id == me then return s end
-  return find(s.before) or find(s.after)
-end
-for _, w in ipairs(rex.session.view{}.windows or {}) do
-  for _, l in ipairs(w.layers or {}) do
-    local s = find(l.layout)
-    if s then return { ratio = s.ratio } end
-  end
-end
-"#;
-    let me = std::env::var("REX_BLOCK").ok()?;
-    let out = std::process::Command::new("rex")
-        .args(["do", "--json", "-e", GET_RATIO])
-        .arg(format!("b={me}"))
-        .arg(format!("d={direction}"))
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    v["ratio"].as_f64()
-}
-
 fn settle_split(direction: &'static str, ratio: f64) {
     let Some(me) = std::env::var_os("REX_BLOCK") else { return };
     thread::spawn(move || {
