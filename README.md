@@ -130,7 +130,7 @@ The tree's width (however you resized it), line-count visibility and ignored-fil
 - **git via its CLI** ([ADR-0003](docs/adr/0003-shell-out-to-git.md)): always with `--no-optional-locks`, so twig never takes the index lock from an agent's `git commit`. Repository-configured commands (fsmonitor, external diff, textconv) are switched off.
 - **Two processes.** The tree never loads the highlighter, Markdown or image code; they live in the viewer.
 
-`bench/bench.py` checks the targets on a generated 2,000-file repository, and CI runs it on macOS and Linux:
+`bench/bench.py` checks the targets on a generated 2,000-file repository:
 
 | Target | Measured on macOS |
 |---|---|
@@ -138,6 +138,10 @@ The tree's width (however you resized it), line-count visibility and ignored-fil
 | idle tree under 10 MB | ~8 MB |
 | idle tree CPU | 0% |
 | viewer with a highlighted file under 30 MB | 13–19 MB |
+
+## Development
+
+`scripts/check.sh` runs every check: `cargo fmt --check`, clippy with warnings as errors, the tests, and the benchmark on a release build. `scripts/check.sh --linux` runs the same inside an [OrbStack](https://orbstack.dev) Ubuntu machine called `twig-test`, creating it on first use; `scripts/check.sh --remove-vm` deletes it.
 
 ## Roadmap
 
