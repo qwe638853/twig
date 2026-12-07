@@ -174,6 +174,12 @@ fn csi_u(code: u16, mods: u16) -> Option<Input> {
 pub const KEYBOARD_ON: &str = "\x1b[>1u";
 pub const KEYBOARD_OFF: &str = "\x1b[<u";
 
+/// Asks the terminal to report clicks and wheel steps in SGR form (1000, 1006), and to stop
+/// again. Not pointer motion (1002, 1003), as crossterm's `EnableMouseCapture` asks for: twig
+/// uses none of it, and each motion report woke the pane to draw again.
+pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
+pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
+
 fn csi(b: &[u8]) -> Step {
     // ESC [ params final, where the final byte is 0x40..=0x7e.
     let Some(end) = b.iter().skip(2).position(|&c| (0x40..=0x7e).contains(&c)).map(|i| i + 2) else {

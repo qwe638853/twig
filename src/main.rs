@@ -103,7 +103,10 @@ fn run_tree(
     // Draw before setting anything else up: watching a large tree takes a while, and the
     // tree should appear at once (target: within 100 ms).
     let mut terminal = ratatui::init();
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
+    let _ = {
+        use std::io::Write;
+        std::io::stdout().write_all(twig::input::MOUSE_ON.as_bytes())
+    };
     // Unambiguous keys (kitty keyboard protocol): Esc at once, cmd+ and alt+ bindable.
     // Terminals without it ignore the request.
     let _ = ratatui::crossterm::execute!(
@@ -322,7 +325,10 @@ fn run_tree(
         }
     })();
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::PopKeyboardEnhancementFlags);
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
+    let _ = {
+        use std::io::Write;
+        std::io::stdout().write_all(twig::input::MOUSE_OFF.as_bytes())
+    };
     ratatui::restore();
     result
 }
@@ -500,7 +506,10 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
             }
             let n = n as usize;
             buf.extend_from_slice(&chunk[..n]);
-            let (inputs, used) = twig::input::parse(&buf, false);
+            // A read can end on the ESC that starts a sequence, its rest still on the way; only
+            // an ESC with nothing after it for a moment is the Esc key.
+            let more = buf.last() == Some(&0x1b) && stdin_ready_within(25);
+            let (inputs, used) = twig::input::parse(&buf, more);
             buf.drain(..used);
             for input in inputs {
                 let msg = match input {
@@ -528,9 +537,9 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
     let mut watched: Vec<PathBuf> = Vec::new();
 
     let mut terminal = ratatui::init();
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
     {
         use std::io::Write;
+        let _ = std::io::stdout().write_all(twig::input::MOUSE_ON.as_bytes());
         let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_ON.as_bytes());
         let _ = std::io::stdout().write_all(twig::input::KEYBOARD_ON.as_bytes());
         let _ = std::io::stdout().flush();
@@ -569,22 +578,16 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
                             use std::io::Write;
                             let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_OFF.as_bytes());
                             let _ = std::io::stdout().write_all(twig::input::KEYBOARD_OFF.as_bytes());
+                            let _ = std::io::stdout().write_all(twig::input::MOUSE_OFF.as_bytes());
                         }
-                        let _ = ratatui::crossterm::execute!(
-                            std::io::stdout(),
-                            ratatui::crossterm::event::DisableMouseCapture
-                        );
                         ratatui::restore();
                         let editor = std::env::var("EDITOR").ok();
                         let cmd = twig::actions::editor_command(editor.as_deref(), twig::actions::on_path, &path, line);
                         let ran = std::process::Command::new(&cmd[0]).args(&cmd[1..]).status();
                         terminal = ratatui::init();
-                        let _ = ratatui::crossterm::execute!(
-                            std::io::stdout(),
-                            ratatui::crossterm::event::EnableMouseCapture
-                        );
                         {
                             use std::io::Write;
+                            let _ = std::io::stdout().write_all(twig::input::MOUSE_ON.as_bytes());
                             let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_ON.as_bytes());
                             let _ = std::io::stdout().write_all(twig::input::KEYBOARD_ON.as_bytes());
                             let _ = std::io::stdout().flush();
@@ -627,10 +630,17 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
         let _ = std::io::stdout().write_all(&app.release_graphics());
         let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_OFF.as_bytes());
         let _ = std::io::stdout().write_all(twig::input::KEYBOARD_OFF.as_bytes());
+        let _ = std::io::stdout().write_all(twig::input::MOUSE_OFF.as_bytes());
     }
-    let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
     ratatui::restore();
     result
+}
+
+/// Whether stdin has bytes to read within `ms` milliseconds.
+fn stdin_ready_within(ms: i32) -> bool {
+    let mut polled = [libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 }];
+    // SAFETY: one valid pollfd.
+    unsafe { libc::poll(polled.as_mut_ptr(), 1, ms) > 0 }
 }
 
 /// The contents of `keys.conf`, or nothing when there is none (or it isn't a sane file).
