@@ -79,6 +79,10 @@ struct Tab {
     highlight: Option<FileHighlight>,
     /// The first line shown.
     scroll: usize,
+    /// Rows of a wrapped first line scrolled past with the wheel, as (that line, rows). It
+    /// counts only while that line is still the first shown, so anything that moves `scroll`
+    /// also lets go of it.
+    skip: Option<(usize, usize)>,
     /// The line asked for when the file was opened, highlighted in the gutter.
     mark: Option<usize>,
     /// Whether the diff against the baseline is shown instead of the contents (`d`).
@@ -109,11 +113,17 @@ impl Tab {
             marks: Vec::new(),
             highlight: None,
             scroll: 0,
+            skip: None,
             mark: None,
             diff_mode: false,
             diff: None,
             other_scroll: 0,
         }
+    }
+
+    /// Rows of the first line shown that are scrolled past.
+    fn skipped(&self) -> usize {
+        self.skip.filter(|&(line, _)| line == self.scroll).map_or(0, |(_, rows)| rows)
     }
 
     /// How many lines the file has.
@@ -660,8 +670,10 @@ impl ViewerApp {
                     self.active = i;
                 }
             }
-            MouseEventKind::ScrollDown => self.scroll_by(3),
-            MouseEventKind::ScrollUp => self.scroll_by(-3),
+            // One row a step, like `less`: terminals send several steps for a wheel notch and a
+            // stream of them for a trackpad, and bigger steps make the text jump.
+            MouseEventKind::ScrollDown => self.scroll_rows(1),
+            MouseEventKind::ScrollUp => self.scroll_rows(-1),
             _ => {}
         }
     }
@@ -671,6 +683,60 @@ impl ViewerApp {
             tab.scroll = tab.scroll.saturating_add_signed(delta);
         }
         self.clamp();
+    }
+
+    /// Scrolls by screen rows, through wrapped lines row by row.
+    fn scroll_rows(&mut self, delta: isize) {
+        self.ensure_rendered();
+        if !self.wraps_text() {
+            return self.scroll_by(delta);
+        }
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        let count = tab.line_count();
+        let room = text_room(self.width, count);
+        let lines = self.shown();
+        let (mut line, mut row) = (tab.scroll, tab.skipped());
+        for _ in 0..delta.unsigned_abs() {
+            if delta > 0 && line < count {
+                row += 1;
+                if row >= rows_for(&lines[line], room) {
+                    (line, row) = (line + 1, 0);
+                }
+            } else if delta < 0 && row > 0 {
+                row -= 1;
+            } else if delta < 0 && line > 0 {
+                line -= 1;
+                row = rows_for(&lines[line], room) - 1;
+            }
+        }
+        let (line, row) = (line, row).min(self.last_top());
+        let tab = &mut self.tabs[self.active];
+        tab.scroll = line;
+        tab.skip = Some((line, row));
+    }
+
+    /// Whether the active viewer tab shows its contents wrapped, so a line can take many rows.
+    fn wraps_text(&self) -> bool {
+        self.tabs.get(self.active).is_some_and(|tab| {
+            self.wrap && self.width > 0 && !tab.diff_mode && !(tab.markdown && tab.rendered.is_some())
+        })
+    }
+
+    /// With wrapping, the furthest the top can go, in rows, with the end still on screen:
+    /// the first line shown and how many of its rows are scrolled past.
+    fn last_top(&self) -> (usize, usize) {
+        let Some(tab) = self.tabs.get(self.active) else { return (0, 0) };
+        let count = tab.line_count();
+        let room = text_room(self.width, count);
+        let lines = self.shown();
+        let mut rows = 0;
+        for i in (0..count).rev() {
+            rows += rows_for(&lines[i], room);
+            if rows > self.height {
+                return (i, rows - self.height);
+            }
+        }
+        (0, 0)
     }
 
     /// Keeps the active viewer tab from scrolling past its last screenful.
@@ -838,6 +904,7 @@ impl ViewerApp {
                     );
                 }
                 let mut rows_left = self.height;
+                let skipped = if wrap { tab.skipped() } else { 0 };
                 for i in tab.scroll..text.len() {
                     if rows_left == 0 {
                         break;
@@ -875,7 +942,8 @@ impl ViewerApp {
                     } else {
                         vec![&cells[..crate::text::fitting(&cells, room, cell_width)]]
                     };
-                    for (k, chunk) in chunks.into_iter().enumerate() {
+                    let skip = if i == tab.scroll { skipped } else { 0 };
+                    for (k, chunk) in chunks.into_iter().enumerate().skip(skip) {
                         if rows_left == 0 {
                             break;
                         }

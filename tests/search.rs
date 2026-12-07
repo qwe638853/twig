@@ -212,3 +212,36 @@ fn w_wraps_cjk_text_by_columns_without_losing_a_character() {
     v.press("w");
     assert_eq!(v.body(), vec!["1 一二三四五", "  六七八九十", "  一二三四五"]);
 }
+
+#[test]
+fn the_wheel_scrolls_one_row_at_a_time_even_through_a_wrapped_line() {
+    let dir = Repo::plain();
+    dir.write("f.txt", &format!("{}\nshort\n{}\nend\n", "abcdefghij".repeat(5), "klmnopqrst".repeat(3)));
+    let mut v = Viewer::new(25, 4); // 3 rows of 20 columns beside the gutter
+    v.open(&dir.join("f.txt")).press("w");
+    assert_eq!(v.body(), vec!["1 abcdefghijabcdefghij", "  abcdefghijabcdefghij", "  abcdefghij"]);
+
+    v.wheel(true);
+    assert_eq!(v.body(), vec!["  abcdefghijabcdefghij", "  abcdefghij", "2 short"], "one row, not a whole line");
+    v.wheel(true).wheel(true);
+    assert_eq!(v.body(), vec!["2 short", "3 klmnopqrstklmnopqrst", "  klmnopqrst"]);
+    for _ in 0..10 {
+        v.wheel(true);
+    }
+    assert_eq!(v.body(), vec!["3 klmnopqrstklmnopqrst", "  klmnopqrst", "4 end"], "stops with the end at the bottom");
+    v.wheel(false).wheel(false);
+    assert_eq!(v.body(), vec!["  abcdefghij", "2 short", "3 klmnopqrstklmnopqrst"]);
+}
+
+#[test]
+fn the_wheel_scrolls_one_line_at_a_time_without_wrapping() {
+    let dir = Repo::plain();
+    dir.write("f.txt", &numbered(20));
+    let mut v = Viewer::new(30, 6);
+    v.open(&dir.join("f.txt"));
+
+    v.wheel(true);
+    assert!(v.body()[0].trim_start().starts_with("2 "), "{:?}", v.body());
+    v.wheel(false).wheel(false);
+    assert!(v.body()[0].trim_start().starts_with("1 "), "stops at the top: {:?}", v.body());
+}

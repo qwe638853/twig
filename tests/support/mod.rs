@@ -509,6 +509,14 @@ impl Viewer {
         (0..buf.area.height).map(|y| row_text(buf, y).trim_end().to_string()).collect()
     }
 
+    /// A mouse wheel or trackpad step: `down` scrolls towards the end.
+    pub fn wheel(&mut self, down: bool) -> &mut Self {
+        use ratatui::crossterm::event::{Event, MouseEvent, MouseEventKind};
+        let kind = if down { MouseEventKind::ScrollDown } else { MouseEventKind::ScrollUp };
+        let ev = MouseEvent { kind, column: 5, row: 5, modifiers: KeyModifiers::NONE };
+        self.send(twig::viewer::Msg::Input(Event::Mouse(ev)))
+    }
+
     /// The kitty graphics bytes written since the last call, as text.
     pub fn graphics(&mut self) -> String {
         String::from_utf8(std::mem::take(&mut self.graphics)).unwrap()
