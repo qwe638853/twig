@@ -366,10 +366,13 @@ impl TreeApp {
         self.effects.push(Effect::SendText(block, text));
     }
 
-    /// Copies the selected path: relative to the project root, or absolute.
+    /// Copies the selected path: relative to the project root, or absolute. A name holding a
+    /// control character (a newline, say) is copied shell-quoted, as `a` types it, so pasting it
+    /// into a terminal can't press Enter; any other name is copied as it is.
     fn copy_path(&mut self, absolute: bool) {
         let Some(row) = self.selected_row() else { return };
         let text = if absolute { row.path.to_string_lossy().into_owned() } else { self.relative(&row.path) };
+        let text = if text.chars().any(char::is_control) { crate::actions::shell_quote(&text) } else { text };
         self.message = Some(format!("copied {text}"));
         self.effects.push(Effect::Copy(text));
     }

@@ -192,3 +192,24 @@ fn a_failed_opener_s_own_reason_reaches_the_status_line() {
     assert_eq!(last_line(b"bad \x1b[31mthing\n"), "bad ?[31mthing");
     assert_eq!(last_line(b""), "");
 }
+
+#[test]
+fn y_copies_a_name_with_a_newline_shell_quoted_so_pasting_it_never_presses_enter() {
+    let repo = repo_with(&["evil\nname", "plain name"]);
+    let mut tree = Tree::open(repo.path());
+
+    tree.press("y"); // evil\nname sorts first
+    tree.press("Y");
+    tree.press("j");
+    tree.press("y"); // an ordinary name is copied as it is, spaces and all
+
+    let dir = repo.path().to_string_lossy().into_owned();
+    assert_eq!(
+        tree.sent(),
+        [
+            Sent::Copy("$'evil\\x0aname'".into()),
+            Sent::Copy(format!("$'{dir}/evil\\x0aname'")),
+            Sent::Copy("plain name".into()),
+        ]
+    );
+}
