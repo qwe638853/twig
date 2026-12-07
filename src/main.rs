@@ -281,10 +281,20 @@ fn run_tree(
                     }
                     Effect::Copy(text) => twig::actions::copy(&text, &mut std::io::stdout()),
                     Effect::ShowInFileManager(path) => {
-                        thread::spawn(move || twig::actions::show_in_file_manager(&path));
+                        let tx = tx.clone();
+                        thread::spawn(move || {
+                            if let Err(why) = twig::actions::show_in_file_manager(&path) {
+                                let _ = tx.send(Msg::Notice(why));
+                            }
+                        });
                     }
                     Effect::OpenDefault(path) => {
-                        thread::spawn(move || twig::actions::open_default(&path));
+                        let tx = tx.clone();
+                        thread::spawn(move || {
+                            if let Err(why) = twig::actions::open_default(&path) {
+                                let _ = tx.send(Msg::Notice(why));
+                            }
+                        });
                     }
                     Effect::Watch(root) => {
                         if let (Ok(mut current), Some(w)) = (watched.lock(), watcher.as_mut()) {
@@ -573,7 +583,12 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
                         thread::spawn(move || twig::rex::focus_labelled(&me, "twig"));
                     }
                     Effect::OpenDefault(path) => {
-                        thread::spawn(move || twig::actions::open_default(&path));
+                        let tx = tx.clone();
+                        thread::spawn(move || {
+                            if let Err(why) = twig::actions::open_default(&path) {
+                                let _ = tx.send(Msg::Notice(why));
+                            }
+                        });
                     }
                     Effect::Edit(path, line) => {
                         // Take the terminal back from the input reader, hand it to the editor,

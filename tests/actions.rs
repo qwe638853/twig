@@ -173,3 +173,13 @@ fn a_sends_a_name_with_a_newline_without_any_control_character() {
 fn osc52_wraps_base64_text_for_the_clipboard() {
     assert_eq!(osc52("src/main.rs"), "\x1b]52;c;c3JjL21haW4ucnM=\x07");
 }
+
+#[test]
+fn open_with_default_app_reaches_the_rex_client_when_this_machine_has_no_desktop() {
+    use twig::actions::openers;
+    assert_eq!(openers(true, true), vec![&["open"][..]]);
+    // A Linux desktop: its own opener first, the Rex client as a fallback.
+    assert_eq!(openers(false, true), vec![&["xdg-open"][..], &["rex", "open", "--"][..]]);
+    // A headless Rex server: only the client can open it.
+    assert_eq!(openers(false, false), vec![&["rex", "open", "--"][..]]);
+}

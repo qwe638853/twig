@@ -104,11 +104,21 @@ pub fn copy(text: &str, terminal: &mut impl Write) {
     let _ = terminal.flush();
 }
 
-/// Shows `path` in the file manager, selected where the file manager can do that.
-pub fn show_in_file_manager(path: &Path) {
+/// Whether this machine has a graphical session that `xdg-open` and D-Bus could reach. A Rex
+/// server on a headless Linux machine has none: the user's desktop is on the client.
+pub fn has_desktop() -> bool {
+    cfg!(target_os = "macos")
+        || ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
+}
+
+/// Shows `path` in the file manager, selected where the file manager can do that. Without a
+/// desktop on this machine there is no file manager to show; the error says what to do instead.
+pub fn show_in_file_manager(path: &Path) -> Result<(), String> {
     if cfg!(target_os = "macos") {
-        quiet(Command::new("open").arg("-R").arg(path));
-        return;
+        return ok_or(quiet(Command::new("open").arg("-R").arg(path)), "Finder couldn't show it");
+    }
+    if !has_desktop() {
+        return Err("no file manager here (no desktop on this machine); O opens the file on your computer".into());
     }
     let url = format!("file://{}", percent_encode(&path.to_string_lossy()));
     let shown = quiet(
@@ -118,15 +128,36 @@ pub fn show_in_file_manager(path: &Path) {
             .arg(format!("array:string:{url}"))
             .arg("string:"),
     );
-    if !shown && let Some(parent) = path.parent() {
-        quiet(Command::new("xdg-open").arg(parent));
+    let shown = shown || path.parent().is_some_and(|parent| quiet(Command::new("xdg-open").arg(parent)));
+    ok_or(shown, "no file manager answered (tried D-Bus FileManager1 and xdg-open)")
+}
+
+/// Opens `path` with the default application: `open` on macOS, `xdg-open` on a Linux desktop,
+/// else `rex open`, which sends the file to the computer running the Rex app and opens it there.
+pub fn open_default(path: &Path) -> Result<(), String> {
+    for cmd in openers(cfg!(target_os = "macos"), has_desktop()) {
+        if quiet(Command::new(cmd[0]).args(&cmd[1..]).arg(path)) {
+            return Ok(());
+        }
+    }
+    Err(if cfg!(target_os = "macos") || has_desktop() {
+        "couldn't open it with the default app".into()
+    } else {
+        "couldn't open it: no desktop here, and `rex open` couldn't send it to your computer".into()
+    })
+}
+
+/// The commands `open_default` tries, in order.
+pub fn openers(macos: bool, desktop: bool) -> Vec<&'static [&'static str]> {
+    match (macos, desktop) {
+        (true, _) => vec![&["open"]],
+        (false, true) => vec![&["xdg-open"], &["rex", "open", "--"]],
+        (false, false) => vec![&["rex", "open", "--"]],
     }
 }
 
-/// Opens `path` with the system's default application.
-pub fn open_default(path: &Path) {
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    quiet(Command::new(opener).arg(path));
+fn ok_or(ok: bool, why: &str) -> Result<(), String> {
+    if ok { Ok(()) } else { Err(why.into()) }
 }
 
 fn percent_encode(path: &str) -> String {
