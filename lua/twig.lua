@@ -20,6 +20,23 @@ local TREE = "twig"
 -- What the tree reads as "open Go to File": F12, typed into its terminal.
 local FIND_INPUT = "\27[24~"
 local VIEWER = "twig viewer"
+-- The OS of the twig that `bin` names; setup-rex fills it in.
+local BUILT_FOR = "@TWIG_OS@"
+-- Starts the tree. Rex runs the pane on the host that owns the session, which for a remote
+-- Rex server isn't the machine whose twig `bin` names (and whose path may not exist there,
+-- or, as with OrbStack, run the binary back on the Mac). So `bin` is used only on a host of
+-- the same OS where it exists; anywhere else, the twig on that host's PATH.
+local LAUNCH = [[
+case "$(uname -s)" in Darwin) os=macos ;; Linux) os=linux ;; *) os=other ;; esac
+b=twig
+if [ "$os" = "$1" ] && [ -x "$2" ]; then b=$2; fi
+shift 2
+if ! command -v "$b" >/dev/null 2>&1; then
+  echo "twig isn't installed on $(hostname): install it there and run twig setup-rex."
+  exit 127
+fi
+exec "$b" "$@"
+]]
 
 local function blocks()
   local res = rex.session.list_blocks{}
@@ -90,7 +107,7 @@ function M.setup(opts)
     -- The Mac app evens out a tab's splits when a pane opens (Settings > Interface >
     -- Splits & Focus > Autobalance splits, most likely) and overrides the ratio asked
     -- for here, so the tree re-applies its width itself once the layout has settled.
-    local command = { bin, "tree", "--width", tostring(width) }
+    local command = { "/bin/sh", "-c", LAUNCH, "twig", BUILT_FOR, bin, "tree", "--width", tostring(width) }
     if find then command[#command + 1] = "--find" end
     if opts.icons == false then command[#command + 1] = "--no-icons" end
     if opts.theme then

@@ -18,11 +18,16 @@ pub fn init_path() -> Option<PathBuf> {
     Some(base.join("rex").join("init.lua"))
 }
 
+/// The Lua module, told which OS this twig binary is for.
+pub fn module() -> String {
+    MODULE.replace("@TWIG_OS@", std::env::consts::OS)
+}
+
 /// Writes the module next to `init` and adds (or refreshes) the marked block that loads it.
 pub fn install(init: &Path, bin: &Path) -> std::io::Result<()> {
     let dir = init.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join("twig.lua"), MODULE)?;
+    std::fs::write(dir.join("twig.lua"), module())?;
 
     let current = std::fs::read_to_string(init)
         .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(String::new()) } else { Err(e) })?;
