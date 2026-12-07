@@ -118,7 +118,7 @@ pub fn show_in_file_manager(path: &Path) -> Result<(), String> {
         return ok_or(quiet(Command::new("open").arg("-R").arg(path)), "Finder couldn't show it");
     }
     if !has_desktop() {
-        return Err("no file manager here (no desktop on this machine); O opens the file on your computer".into());
+        return Err("no file manager here; O opens it on your computer".into());
     }
     let url = format!("file://{}", percent_encode(&path.to_string_lossy()));
     let shown = quiet(
@@ -143,7 +143,7 @@ pub fn open_default(path: &Path) -> Result<(), String> {
     Err(if cfg!(target_os = "macos") || has_desktop() {
         "couldn't open it with the default app".into()
     } else {
-        "couldn't open it: no desktop here, and `rex open` couldn't send it to your computer".into()
+        "can't open: no desktop here and rex open failed".into()
     })
 }
 
