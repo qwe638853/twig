@@ -16,7 +16,11 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/$name" "$out"
 install -m 755 "$binary" "$stage/$name/twig"
 cp "$repo/README.md" "$repo/LICENSE" "$stage/$name/"
-# Files owned by root in the archive, whoever built it (GNU tar, else bsdtar on macOS).
-tar -C "$stage" -czf "$out/$name.tar.gz" --owner=0 --group=0 "$name" 2>/dev/null \
-  || tar -C "$stage" -czf "$out/$name.tar.gz" --uid 0 --gid 0 "$name"
+# Files owned by root in the archive, whoever built it, and no macOS metadata (extended
+# attributes, ._ files) for GNU tar to warn about when it extracts the archive.
+if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+  tar -C "$stage" -czf "$out/$name.tar.gz" --owner=0 --group=0 "$name"
+else
+  COPYFILE_DISABLE=1 tar -C "$stage" -czf "$out/$name.tar.gz" --uid 0 --gid 0 --no-xattrs --no-mac-metadata "$name"
+fi
 echo "$out/$name.tar.gz"
