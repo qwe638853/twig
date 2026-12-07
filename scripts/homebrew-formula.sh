@@ -25,7 +25,6 @@ cat <<RUBY
 class Twig < Formula
   desc "Project tree and read-only file viewer for the Rex terminal"
   homepage "https://github.com/qwe638853/twig"
-  version "$version"
   license "MIT"
 
   on_macos do
