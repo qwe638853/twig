@@ -814,7 +814,7 @@ impl ViewerApp {
                 if let Some(q) = &query {
                     overlay_hits(&mut cells, &find_in(&plain[i], q), hit == Some(i));
                 }
-                cells.truncate(width);
+                cells.truncate(crate::text::fitting(&cells, width, |(_, c)| crate::text::char_width(*c)));
                 lines.push(Line::from(group(&cells)));
             }
             if let Some(f) = footer {
@@ -866,10 +866,11 @@ impl ViewerApp {
                     if let Some(q) = &query {
                         overlay_hits(&mut cells, &find_in(&text[i], q), hit == Some(i));
                     }
+                    let cell_width = |(_, c): &(Style, char)| crate::text::char_width(*c);
                     let chunks: Vec<&[(Style, char)]> = if wrap && !cells.is_empty() {
-                        cells.chunks(room.max(1)).collect()
+                        crate::text::rows(&cells, room.max(1), cell_width)
                     } else {
-                        vec![&cells[..cells.len().min(room)]]
+                        vec![&cells[..crate::text::fitting(&cells, room, cell_width)]]
                     };
                     for (k, chunk) in chunks.into_iter().enumerate() {
                         if rows_left == 0 {
@@ -963,7 +964,8 @@ fn diff_line(l: &str, width: usize, scheme: Scheme, hits: &[(usize, usize)], cur
         _ if l.starts_with("Binary files") => Style::new().fg(Color::DarkGray),
         _ => Style::new(),
     };
-    let text: String = printable(&l.replace('\t', "    ")).chars().take(width).collect();
+    let chars: Vec<char> = printable(&l.replace('\t', "    ")).chars().collect();
+    let text: String = chars[..crate::text::fitting(&chars, width, |c| crate::text::char_width(*c))].iter().collect();
     let pad = width.saturating_sub(Span::raw(&text).width());
     let mut cells: Vec<(Style, char)> = text.chars().map(|c| (style, c)).collect();
     // Hits were found in the line before its tabs were widened; close enough for diffs.
@@ -1035,5 +1037,6 @@ fn text_room(width: usize, lines: usize) -> usize {
 
 /// How many rows `line` takes when wrapped to `room` columns.
 fn rows_for(line: &str, room: usize) -> usize {
-    line.chars().count().div_ceil(room.max(1)).max(1)
+    let chars: Vec<char> = line.chars().collect();
+    crate::text::rows(&chars, room.max(1), |c| crate::text::char_width(*c)).len().max(1)
 }

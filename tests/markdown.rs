@@ -190,3 +190,27 @@ fn control_characters_in_markdown_are_drawn_harmlessly() {
     let screen = v.screen().join("\n");
     assert!(!screen.contains('\x1b') && !screen.contains('\x07'));
 }
+
+#[test]
+fn no_line_is_wider_than_the_pane_with_cjk_text_long_words_and_tables() {
+    let src = "# 標題一\n\n一段文字，有 **粗體**、*斜體*、`行內程式碼` 和 [連結](https://example.com)。\n這行緊接上一行（軟換行）。\n\n- 項目\n  - 子項目，還有很長很長很長很長的中文句子要換行\n\n> 引用文字也是中文，一樣要在窄窗格裡換行\n\n| 欄 A | 欄 B 很長的標題 |\n|---|---|\n| 中文內容 | 2 |\n\nhttps://example.com/a/very/long/path/that/is/wider/than/the/pane\n\n~~~rust\nfn a_long_function_name(argument: u32) -> u32 { argument * 42 } // 中文註解\n~~~\n";
+    for width in [8usize, 12, 20, 30, 50] {
+        for line in twig::markdown::render(src, width, twig::input::Scheme::Dark, None) {
+            let text: String = line.iter().map(|(_, s)| s.as_str()).collect();
+            assert!(
+                twig::text::width(&text) <= width,
+                "width {width}: {:?} is {} columns",
+                text,
+                twig::text::width(&text)
+            );
+        }
+    }
+}
+
+#[test]
+fn nothing_is_lost_when_a_narrow_pane_wraps_cjk_text() {
+    let src = "一段文字，有粗體、斜體和連結。";
+    let lines = twig::markdown::render(src, 10, twig::input::Scheme::Dark, None);
+    let joined: String = lines.iter().flat_map(|l| l.iter().map(|(_, s)| s.as_str())).collect();
+    assert_eq!(joined, src);
+}

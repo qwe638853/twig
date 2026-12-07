@@ -201,3 +201,14 @@ fn an_edit_round_trips_over_the_socket() {
 
     assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), req);
 }
+
+#[test]
+fn w_wraps_cjk_text_by_columns_without_losing_a_character() {
+    let dir = Repo::plain();
+    dir.write("f.txt", "一二三四五六七八九十一二三四五\n");
+    let mut v = Viewer::new(12, 10); // 10 columns of text beside "1 ": five CJK characters
+
+    assert_eq!(v.open(&dir.join("f.txt")).body(), vec!["1 一二三四五"], "off: cut at the edge, not past it");
+    v.press("w");
+    assert_eq!(v.body(), vec!["1 一二三四五", "  六七八九十", "  一二三四五"]);
+}

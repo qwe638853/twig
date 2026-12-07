@@ -5,14 +5,14 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::input::Scheme;
-use crate::text::printable;
+use crate::text::{char_width, printable, width};
 
 /// One drawn line: styled runs of text.
 pub type StyledLine = Vec<(Style, String)>;
 
 /// `src` drawn `width` columns wide.
 pub fn render(src: &str, width: usize, scheme: Scheme, theme: Option<&str>) -> Vec<StyledLine> {
-    let mut r = Renderer { width: width.max(10), scheme, theme, out: Vec::new(), ..Renderer::default() };
+    let mut r = Renderer { width: width.max(1), scheme, theme, out: Vec::new(), ..Renderer::default() };
     let opts = Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
     for event in Parser::new_ext(src, opts) {
         r.event(event);
@@ -294,7 +294,7 @@ impl Renderer<'_> {
         }
         match (&self.item_marker, first) {
             (Some(m), true) => p.push(m.clone()),
-            (Some(m), false) => p.push((Style::new(), " ".repeat(m.1.chars().count()))),
+            (Some(m), false) => p.push((Style::new(), " ".repeat(width(&m.1)))),
             (None, _) if depth > 0 => p.push((Style::new(), "  ".into())),
             _ => {}
         }
@@ -323,7 +323,7 @@ impl Renderer<'_> {
                 has_text = false;
                 continue;
             };
-            let wlen = word.chars().count();
+            let wlen = width(&word);
             if word == " " {
                 // One space between words, however many the source had.
                 if has_text && used < self.width && line.last().is_none_or(|(_, s)| s != " ") {
@@ -340,21 +340,28 @@ impl Renderer<'_> {
                 lines.push(std::mem::take(&mut line));
                 line = self.prefix(false);
                 used = width_of(&line);
+                has_text = false;
             }
-            // A word longer than the whole line is cut into pieces.
-            let room = self.width.saturating_sub(used).max(1);
+            // A word wider than the line is cut into pieces that each fill what's left of one.
             let chars: Vec<char> = word.chars().collect();
-            for (k, piece) in chars.chunks(if wlen > room && !has_text { room } else { wlen.max(1) }).enumerate() {
-                if k > 0 {
+            let mut rest = &chars[..];
+            while !rest.is_empty() {
+                let room = self.width.saturating_sub(used);
+                let n = crate::text::fitting(rest, room, |c| char_width(*c));
+                if n == 0 && has_text {
                     lines.push(std::mem::take(&mut line));
                     line = self.prefix(false);
                     used = width_of(&line);
+                    has_text = false;
+                    continue;
                 }
-                let piece: String = piece.iter().collect();
-                used += piece.chars().count();
+                let n = n.max(1);
+                let piece: String = rest[..n].iter().collect();
+                used += width(&piece);
                 line.push((style, piece));
+                has_text = true;
+                rest = &rest[n..];
             }
-            has_text = true;
         }
         if line.last().is_some_and(|(_, s)| s == " ") {
             line.pop();
@@ -369,13 +376,27 @@ impl Renderer<'_> {
             code.trim_end_matches('\n').split('\n').map(|l| printable(&l.replace('\t', "    "))).collect();
         let runs = crate::highlight::highlight_block(lang, &lines, self.scheme, self.theme);
         for (i, l) in lines.iter().enumerate() {
-            let mut out = self.prefix(false);
-            out.push((Style::new().fg(Color::DarkGray), "  ".into()));
-            match runs.as_ref().and_then(|r| r.get(i)) {
-                Some(rs) => out.extend(rs.iter().map(|(c, s)| (Style::new().fg(*c), s.clone()))),
-                None => out.push((Style::new().fg(Color::Yellow), l.clone())),
+            let cells: Vec<(Style, char)> = match runs.as_ref().and_then(|r| r.get(i)) {
+                Some(rs) => rs.iter().flat_map(|(c, s)| s.chars().map(move |ch| (Style::new().fg(*c), ch))).collect(),
+                None => l.chars().map(|ch| (Style::new().fg(Color::Yellow), ch)).collect(),
+            };
+            // Long lines wrap, so nothing is cut off in a narrow pane.
+            let mut lead = self.prefix(false);
+            lead.push((Style::new().fg(Color::DarkGray), "  ".into()));
+            let room = self.width.saturating_sub(width_of(&lead)).max(1);
+            let rows = crate::text::rows(&cells, room, |(_, c)| char_width(*c));
+            for row in if rows.is_empty() { vec![&cells[..]] } else { rows } {
+                let mut code: StyledLine = Vec::new();
+                for &(style, ch) in row {
+                    match code.last_mut() {
+                        Some((s, text)) if *s == style => text.push(ch),
+                        _ => code.push((style, ch.to_string())),
+                    }
+                }
+                let mut out = lead.clone();
+                out.extend(code);
+                self.out.push(out);
             }
-            self.out.push(out);
         }
     }
 
@@ -385,11 +406,11 @@ impl Renderer<'_> {
             return;
         }
         let mut widths: Vec<usize> = (0..cols)
-            .map(|c| t.rows.iter().filter_map(|r| r.get(c)).map(|s| s.chars().count()).max().unwrap_or(0).max(1))
+            .map(|c| t.rows.iter().filter_map(|r| r.get(c)).map(|s| width(s)).max().unwrap_or(0).max(1))
             .collect();
         // Narrow the widest columns until the table fits, separators included.
         let room = self.width.saturating_sub(3 * (cols - 1));
-        while widths.iter().sum::<usize>() > room && widths.iter().any(|&w| w > 3) {
+        while widths.iter().sum::<usize>() > room && widths.iter().any(|&w| w > 1) {
             if let Some(w) = widths.iter_mut().max() {
                 *w -= 1;
             }
@@ -417,17 +438,19 @@ impl Renderer<'_> {
 }
 
 fn width_of(line: &StyledLine) -> usize {
-    line.iter().map(|(_, s)| s.chars().count()).sum()
+    line.iter().map(|(_, s)| width(s)).sum()
 }
 
-/// `s` padded or cut (with `…`) to exactly `w` characters.
+/// `s` padded or cut (with `…`) to exactly `w` columns.
 fn fit(s: &str, w: usize) -> String {
-    let n = s.chars().count();
+    let n = width(s);
     if n <= w {
-        format!("{s}{}", " ".repeat(w - n))
-    } else {
-        let mut out: String = s.chars().take(w.saturating_sub(1)).collect();
-        out.push('…');
-        out
+        return format!("{s}{}", " ".repeat(w - n));
     }
+    let chars: Vec<char> = s.chars().collect();
+    let kept = crate::text::fitting(&chars, w.saturating_sub(1), |c| char_width(*c));
+    let mut out: String = chars[..kept].iter().collect();
+    out.push('…');
+    let n = width(&out);
+    out + &" ".repeat(w.saturating_sub(n))
 }

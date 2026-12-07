@@ -260,13 +260,20 @@ fn result_line(f: &File, hits: &[u32], git: &Snapshot, show_counts: bool, icons:
         Span::styled(format!("{glyph} "), Style::new().fg(colour))
     });
     let room = width.saturating_sub(2 + icon.as_ref().map_or(0, Span::width));
-    if counts_width > 0 && rel.len() + 1 + counts_width + 1 > room {
+    let rel_width: usize = rel.iter().map(|c| crate::text::char_width(*c)).sum();
+    if counts_width > 0 && rel_width + 1 + counts_width + 1 > room {
         counts.clear();
     }
     let right: usize = if counts.is_empty() { 0 } else { counts_width + 1 };
     let fits = room.saturating_sub(right + 1);
     // Cut a long path from the left, keeping the file name.
-    let skip = rel.len().saturating_sub(fits.max(1));
+    // As many characters from the left as it takes for the rest to fit.
+    let mut skip = 0;
+    let mut shown = rel_width;
+    while shown > fits.max(1) && skip < rel.len() {
+        shown -= crate::text::char_width(rel[skip]);
+        skip += 1;
+    }
     let mut spans = vec![Span::raw(" ")];
     spans.extend(icon);
     if skip > 0 {

@@ -317,7 +317,7 @@ impl Tree {
         let area = buf.area;
         (0..area.height)
             .map(|y| {
-                let line: String = (0..area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
+                let line: String = row_text(buf, y);
                 line.trim_end().to_string()
             })
             .collect()
@@ -361,7 +361,7 @@ impl Tree {
         let buf = self.terminal.backend().buffer().clone();
         for y in 1..buf.area.height {
             if buf[(0, y)].modifier.contains(ratatui::style::Modifier::REVERSED) {
-                let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
+                let line: String = row_text(&buf, y);
                 return row_name(line.trim());
             }
         }
@@ -388,7 +388,7 @@ impl Tree {
         self.terminal.draw(|f| self.app.draw(f)).unwrap();
         let buf = self.terminal.backend().buffer().clone();
         for y in 1..buf.area.height {
-            let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
+            let line: String = row_text(&buf, y);
             if row_name(line.trim()) == name {
                 let col = line.rfind(text).unwrap_or_else(|| panic!("no {text} on row {name}"));
                 let x = line[..col].chars().count() as u16;
@@ -402,7 +402,7 @@ impl Tree {
         self.terminal.draw(|f| self.app.draw(f)).unwrap();
         let buf = self.terminal.backend().buffer().clone();
         for y in 1..buf.area.height {
-            let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
+            let line: String = row_text(&buf, y);
             if row_name(line.trim()) == name {
                 let col = line.find(name).unwrap();
                 let x = line[..col].chars().count() as u16;
@@ -506,11 +506,7 @@ impl Viewer {
         self.terminal.draw(|f| self.app.draw(f)).unwrap();
         self.graphics.extend(self.app.take_graphics());
         let buf = self.terminal.backend().buffer();
-        (0..buf.area.height)
-            .map(|y| {
-                (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().trim_end().to_string()
-            })
-            .collect()
+        (0..buf.area.height).map(|y| row_text(buf, y).trim_end().to_string()).collect()
     }
 
     /// The kitty graphics bytes written since the last call, as text.
@@ -559,7 +555,7 @@ impl Viewer {
         self.terminal.draw(|f| self.app.draw(f)).unwrap();
         let buf = self.terminal.backend().buffer().clone();
         for y in 1..buf.area.height {
-            let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
+            let line: String = row_text(&buf, y);
             if line.starts_with(prefix) {
                 return buf[(0, y)].clone();
             }
@@ -729,4 +725,17 @@ impl Viewer {
         v.screen();
         v
     }
+}
+
+/// Row `y` of `buf` as a terminal shows it: a wide character (CJK, emoji) covers the cell after
+/// it, which ratatui leaves untouched, so that cell's stale symbol is skipped.
+pub fn row_text(buf: &ratatui::buffer::Buffer, y: u16) -> String {
+    let mut out = String::new();
+    let mut x = 0;
+    while x < buf.area.width {
+        let symbol = buf[(x, y)].symbol();
+        out.push_str(symbol);
+        x += twig::text::width(symbol).max(1) as u16;
+    }
+    out
 }
