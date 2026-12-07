@@ -126,7 +126,7 @@ pub struct TreeApp {
     /// Whether the bottom line is showing a `keys.conf` mistake.
     keys_error: bool,
     /// Whether the key help covers the tree (`?`).
-    help: bool,
+    help: Help,
     /// A message on the bottom line, kept until another replaces it.
     message: Option<String>,
     quit: bool,
@@ -159,7 +159,7 @@ impl TreeApp {
             finder: None,
             keymap: crate::keys::Keymap::defaults(crate::keys::Pane::Tree),
             keys_error: false,
-            help: false,
+            help: Help::default(),
             message: None,
             quit: false,
         };
@@ -258,8 +258,8 @@ impl TreeApp {
     }
 
     fn key(&mut self, key: KeyEvent) {
-        if self.help {
-            self.help = false; // any key closes the help
+        if self.help.open {
+            self.help.key(key);
             return;
         }
         // Fixed: F12 is what the Lua module types to open Go to File in a tree already open.
@@ -334,7 +334,7 @@ impl TreeApp {
                 self.rebuild();
                 self.refresh_git();
             }
-            "help" => self.help = true,
+            "help" => self.help.show(),
             "quit" => self.quit = true,
             _ => {}
         }
@@ -832,8 +832,8 @@ impl TreeApp {
             let body = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
             f.draw(frame, body, &self.git, self.show_counts, self.env.icons);
         }
-        if self.help {
-            draw_help(frame, &self.keymap);
+        if self.help.open {
+            self.help.draw(frame, &self.keymap);
         }
     }
 }
@@ -869,23 +869,69 @@ pub(crate) fn style_for(kind: Kind) -> Style {
     }
 }
 
-/// The key help over the whole pane: every action with its current keys.
-pub(crate) fn draw_help(frame: &mut Frame, keymap: &crate::keys::Keymap) {
-    let area = frame.area();
-    let bindings = keymap.bindings();
-    let keys_width =
-        bindings.iter().map(|(_, k, _)| k.join(" ").chars().count()).max().unwrap_or(0).min(area.width as usize / 2);
-    let mut lines = vec![Line::styled(
-        "Keys — any key closes this; change them in keys.conf (twig keys)",
-        Style::new().add_modifier(Modifier::BOLD),
-    )];
-    for (_, keys, desc) in bindings {
-        let keys = if keys.is_empty() { "—".to_string() } else { keys.join(" ") };
-        lines.push(Line::from(vec![
-            Span::styled(format!("{keys:<keys_width$}  "), Style::new().fg(Color::Cyan)),
-            Span::raw(desc),
-        ]));
+/// The key help over the whole pane: every action with its current keys. When the pane is
+/// shorter than the list, it scrolls.
+#[derive(Debug, Default)]
+pub(crate) struct Help {
+    pub open: bool,
+    scroll: usize,
+    /// How far it can scroll, as of the last draw; 0 when everything fits.
+    max: usize,
+    /// Rows of bindings on screen, as of the last draw.
+    page: usize,
+}
+
+impl Help {
+    pub fn show(&mut self) {
+        *self = Help { open: true, ..Help::default() };
     }
-    frame.render_widget(ratatui::widgets::Clear, area);
-    frame.render_widget(Paragraph::new(lines), area);
+
+    /// A key while the help is open: when the list doesn't fit, j / k, the arrows, space and
+    /// page up / down scroll it; any other key (every key, when it fits) closes it.
+    pub fn key(&mut self, key: KeyEvent) {
+        let page = self.page.max(1);
+        let to = match key.code {
+            _ if self.max == 0 => None,
+            KeyCode::Char('j') | KeyCode::Down => Some(self.scroll + 1),
+            KeyCode::Char('k') | KeyCode::Up => Some(self.scroll.saturating_sub(1)),
+            KeyCode::Char(' ') | KeyCode::PageDown => Some(self.scroll + page),
+            KeyCode::PageUp => Some(self.scroll.saturating_sub(page)),
+            _ => None,
+        };
+        match to {
+            Some(to) => self.scroll = to.min(self.max),
+            None => self.open = false,
+        }
+    }
+
+    pub fn draw(&mut self, frame: &mut Frame, keymap: &crate::keys::Keymap) {
+        let area = frame.area();
+        let bindings = keymap.bindings();
+        let keys_width = bindings
+            .iter()
+            .map(|(_, k, _)| if k.is_empty() { 4 } else { crate::text::width(&k.join(" ")) })
+            .max()
+            .unwrap_or(0)
+            .min(area.width as usize / 2);
+        let rows = (area.height as usize).saturating_sub(1);
+        self.page = rows;
+        self.max = bindings.len().saturating_sub(rows);
+        self.scroll = self.scroll.min(self.max);
+        let title = if self.max > 0 {
+            "Keys — j/k scroll, any other key closes; change them in keys.conf (twig keys)"
+        } else {
+            "Keys — any key closes this; change them in keys.conf (twig keys)"
+        };
+        let mut lines = vec![Line::styled(title, Style::new().add_modifier(Modifier::BOLD))];
+        for (_, keys, desc) in bindings.into_iter().skip(self.scroll).take(rows) {
+            let keys = if keys.is_empty() { "none".to_string() } else { keys.join(" ") };
+            let pad = keys_width.saturating_sub(crate::text::width(&keys));
+            lines.push(Line::from(vec![
+                Span::styled(format!("{keys}{}  ", " ".repeat(pad)), Style::new().fg(Color::Cyan)),
+                Span::raw(desc),
+            ]));
+        }
+        frame.render_widget(ratatui::widgets::Clear, area);
+        frame.render_widget(Paragraph::new(lines), area);
+    }
 }

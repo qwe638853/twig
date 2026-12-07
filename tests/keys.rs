@@ -105,8 +105,8 @@ fn question_mark_shows_the_current_bindings_and_any_key_closes_it() {
     assert!(screen[0].starts_with("Keys"));
     assert!(screen.iter().any(|l| l.starts_with("x ") && l.ends_with("move down")), "{screen:#?}");
     assert!(
-        screen.iter().any(|l| l.starts_with("—") && l.ends_with("close the tree")),
-        "an unbound action shows a dash"
+        screen.iter().any(|l| l.starts_with("none") && l.ends_with("close the tree")),
+        "an unbound action says none, as keys.conf would"
     );
 
     tree.press("x");
@@ -202,4 +202,28 @@ fn twig_keys_prints_every_action_commented_out() {
         let (_, errors) = twig::keys::Keymap::parse(pane, &uncommented);
         assert!(errors.is_empty(), "{errors:?}");
     }
+}
+
+#[test]
+fn the_help_scrolls_when_the_pane_is_shorter_than_the_list() {
+    let repo = three();
+    let mut tree = Tree::open_sized(repo.path(), 70, 8); // 7 rows of bindings
+
+    tree.press("?");
+    let first = tree.screen();
+    assert!(first[0].contains("j/k scroll"), "{first:#?}");
+    assert!(first[1].ends_with("move down"));
+
+    tree.press("j");
+    assert!(tree.screen()[1].ends_with("move up"), "scrolled one row");
+    tree.press_all(&["G", "?"]); // G isn't a scroll key: it closes the help and does nothing else
+    let reopened = tree.screen();
+    assert!(reopened[1].ends_with("move down"), "reopening starts at the top again");
+    for _ in 0..100 {
+        tree.press("j");
+    }
+    assert!(tree.screen().last().unwrap().ends_with("close the tree"), "scrolls to the last binding and stops");
+    tree.press("x");
+    assert!(!tree.screen()[0].starts_with("Keys"));
+    assert_eq!(tree.selected(), "a", "the key that closes help does nothing else");
 }

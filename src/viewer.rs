@@ -234,7 +234,7 @@ pub struct ViewerApp {
     /// What is wrong with `keys.conf`, shown on the bottom line until it is fixed.
     keys_error: Option<String>,
     /// Whether the key help covers the viewer (`?`).
-    help: bool,
+    help: crate::tree::Help,
     /// Turns non-PNG images into PNG.
     convert: crate::image::Converter,
     /// A cell's size in pixels, for fitting images.
@@ -267,7 +267,7 @@ impl ViewerApp {
             message: None,
             keymap: crate::keys::Keymap::defaults(crate::keys::Pane::Viewer),
             keys_error: None,
-            help: false,
+            help: crate::tree::Help::default(),
             convert: crate::image::convert_to_png,
             cell_px: (8, 16),
             graphics: Vec::new(),
@@ -486,8 +486,8 @@ impl ViewerApp {
             self.prompt_key(key);
             return;
         }
-        if self.help {
-            self.help = false; // any key closes the help
+        if self.help.open {
+            self.help.key(key);
             return;
         }
         // Fixed: 1-9 jump to a viewer tab.
@@ -542,7 +542,7 @@ impl ViewerApp {
                 }
             }
             "back" => self.effects.push(Effect::FocusTree),
-            "help" => self.help = true,
+            "help" => self.help.show(),
             "quit" => self.quit = true,
             _ => {}
         }
@@ -730,8 +730,8 @@ impl ViewerApp {
 
     pub fn draw(&mut self, frame: &mut Frame) {
         self.draw_panes(frame);
-        if self.help {
-            crate::tree::draw_help(frame, &self.keymap);
+        if self.help.open {
+            self.help.draw(frame, &self.keymap);
         }
     }
 
@@ -764,7 +764,7 @@ impl ViewerApp {
         }
         // An image placed earlier goes when something else is shown.
         // Kitty images sit above text, so the key help takes the image down too.
-        let showing_image = !self.help
+        let showing_image = !self.help.open
             && self.tabs.get(self.active).is_some_and(|t| !t.diff_mode && matches!(t.body, Body::Image { .. }));
         if !showing_image && self.placed.take().is_some() {
             self.graphics.extend(crate::image::delete());
