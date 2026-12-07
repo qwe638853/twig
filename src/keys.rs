@@ -71,7 +71,21 @@ pub const VIEWER: &[(&str, &str, &str)] = &[
 ];
 
 const NAMED: &[&str] = &[
-    "space", "enter", "tab", "shift+tab", "esc", "backspace", "delete", "up", "down", "left", "right", "home", "end", "pgup", "pgdn",
+    "space",
+    "enter",
+    "tab",
+    "shift+tab",
+    "esc",
+    "backspace",
+    "delete",
+    "up",
+    "down",
+    "left",
+    "right",
+    "home",
+    "end",
+    "pgup",
+    "pgdn",
 ];
 
 fn table(pane: Pane) -> &'static [(&'static str, &'static str, &'static str)] {
@@ -151,7 +165,8 @@ pub fn name_of(key: &KeyEvent) -> Option<String> {
     if m.contains(KeyModifiers::SHIFT) && base == "tab" {
         return Some("shift+tab".into());
     }
-    for (flag, prefix) in [(KeyModifiers::CONTROL, "ctrl+"), (KeyModifiers::ALT, "alt+"), (KeyModifiers::SUPER, "cmd+")] {
+    for (flag, prefix) in [(KeyModifiers::CONTROL, "ctrl+"), (KeyModifiers::ALT, "alt+"), (KeyModifiers::SUPER, "cmd+")]
+    {
         if m.contains(flag) {
             let inner = if single { base.to_lowercase() } else { base };
             return Some(format!("{prefix}{inner}"));
@@ -247,7 +262,8 @@ impl Keymap {
         table(self.pane)
             .iter()
             .map(|(a, d, desc)| {
-                let mut keys: Vec<String> = self.keys.iter().filter(|(_, act)| *act == a).map(|(k, _)| k.clone()).collect();
+                let mut keys: Vec<String> =
+                    self.keys.iter().filter(|(_, act)| *act == a).map(|(k, _)| k.clone()).collect();
                 // Defaults first, in their order; then anything added.
                 let order: Vec<String> = d.split_whitespace().filter_map(normalize).collect();
                 keys.sort_by_key(|k| order.iter().position(|o| o == k).unwrap_or(usize::MAX));

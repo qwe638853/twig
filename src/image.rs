@@ -105,7 +105,9 @@ pub fn convert_to_png(path: &Path) -> Result<Vec<u8>, String> {
         input.push("[0]");
         let out = Command::new(tool).arg(input).arg("png:-").stdin(Stdio::null()).stderr(Stdio::null()).output();
         return match out {
-            Ok(o) if o.status.success() && o.stdout.len() as u64 <= MAX_IMAGE && png_size(&o.stdout).is_some() => Ok(o.stdout),
+            Ok(o) if o.status.success() && o.stdout.len() as u64 <= MAX_IMAGE && png_size(&o.stdout).is_some() => {
+                Ok(o.stdout)
+            }
             _ => Err(format!("{tool} couldn't convert it")),
         };
     }

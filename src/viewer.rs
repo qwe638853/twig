@@ -4,7 +4,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use ratatui::Frame;
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -48,10 +50,19 @@ pub enum Effect {
 
 /// What a viewer tab shows.
 enum Body {
-    Text { lines: Vec<String>, truncated: bool },
-    Binary { size: u64 },
+    Text {
+        lines: Vec<String>,
+        truncated: bool,
+    },
+    Binary {
+        size: u64,
+    },
     /// An image as PNG, with its size in pixels.
-    Image { png: Vec<u8>, w: u32, h: u32 },
+    Image {
+        png: Vec<u8>,
+        w: u32,
+        h: u32,
+    },
     /// An image that can't be drawn, and why.
     NoImage(String),
     Unreadable(String),
@@ -152,7 +163,8 @@ fn read_body(path: &Path, convert: crate::image::Converter) -> Body {
         bytes.truncate(cut);
     }
     let text = String::from_utf8_lossy(&bytes);
-    let mut lines: Vec<String> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).replace('\t', "    ")).collect();
+    let mut lines: Vec<String> =
+        text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).replace('\t', "    ")).collect();
     if text.ends_with('\n') {
         lines.pop();
     }
@@ -367,7 +379,8 @@ impl ViewerApp {
     /// Works out viewer tab `i`'s gutter marks again, and its diff if it is showing one.
     fn remeasure(&mut self, i: usize) {
         self.tabs[i].marks = self.marks_for(&self.tabs[i]);
-        let diff = self.tabs[i].diff_mode.then(|| crate::git::file_diff(&self.tabs[i].path, self.base_commit(), &self.env));
+        let diff =
+            self.tabs[i].diff_mode.then(|| crate::git::file_diff(&self.tabs[i].path, self.base_commit(), &self.env));
         let height = self.height_for(true);
         let tab = &mut self.tabs[i];
         tab.diff = diff;
@@ -729,7 +742,9 @@ impl ViewerApp {
         let mut lines = vec![self.strip_line()];
         // The bottom line: the search being typed, else a note, else (later) the 2 MB notice.
         let mut footer = match (&self.prompt, self.message.as_ref().or(self.keys_error.as_ref())) {
-            (Some(p), _) => Some(Line::from(vec![Span::styled("/", Style::new().fg(Color::Cyan)), Span::raw(printable(p))])),
+            (Some(p), _) => {
+                Some(Line::from(vec![Span::styled("/", Style::new().fg(Color::Cyan)), Span::raw(printable(p))]))
+            }
             (None, Some(m)) => Some(Line::styled(printable(m), Style::new().fg(Color::DarkGray))),
             (None, None) => None,
         };
@@ -739,12 +754,18 @@ impl ViewerApp {
         self.ensure_rendered();
         let query = self.search.clone();
         let hit = self.hit;
-        if footer.is_some() || self.tabs.get(self.active).is_some_and(|t| matches!(t.body, Body::Text { truncated: true, .. }) && !t.diff_mode) {
+        if footer.is_some()
+            || self
+                .tabs
+                .get(self.active)
+                .is_some_and(|t| matches!(t.body, Body::Text { truncated: true, .. }) && !t.diff_mode)
+        {
             self.height = self.height.saturating_sub(1);
         }
         // An image placed earlier goes when something else is shown.
         // Kitty images sit above text, so the key help takes the image down too.
-        let showing_image = !self.help && self.tabs.get(self.active).is_some_and(|t| !t.diff_mode && matches!(t.body, Body::Image { .. }));
+        let showing_image = !self.help
+            && self.tabs.get(self.active).is_some_and(|t| !t.diff_mode && matches!(t.body, Body::Image { .. }));
         if !showing_image && self.placed.take().is_some() {
             self.graphics.extend(crate::image::delete());
         }
@@ -756,7 +777,10 @@ impl ViewerApp {
         };
         let dim = Style::new().fg(Color::DarkGray);
         if tab.diff_mode {
-            lines.push(Line::styled(format!("Diff vs {}", printable(&base_name)), Style::new().add_modifier(Modifier::BOLD)));
+            lines.push(Line::styled(
+                format!("Diff vs {}", printable(&base_name)),
+                Style::new().add_modifier(Modifier::BOLD),
+            ));
             let height = self.height.saturating_sub(1);
             match &tab.diff {
                 Some(Ok(diff)) if diff.is_empty() => {
@@ -768,7 +792,9 @@ impl ViewerApp {
                         lines.push(diff_line(l, width, scheme, &hits, hit == Some(i)));
                     }
                 }
-                Some(Err(why)) => lines.push(Line::styled(format!("can't diff {}: {}", printable(&tab.name()), printable(why)), dim)),
+                Some(Err(why)) => {
+                    lines.push(Line::styled(format!("can't diff {}: {}", printable(&tab.name()), printable(why)), dim))
+                }
                 None => {}
             }
             if let Some(f) = footer {
@@ -781,7 +807,10 @@ impl ViewerApp {
         if let (true, Some((_, drawn, plain))) = (tab.markdown, &tab.rendered) {
             for (i, line) in drawn.iter().enumerate().skip(tab.scroll).take(self.height) {
                 // printable again: whatever the renderer missed never reaches the terminal.
-                let mut cells: Vec<(Style, char)> = line.iter().flat_map(|(st, s)| printable(s).chars().map(move |c| (*st, c)).collect::<Vec<_>>()).collect();
+                let mut cells: Vec<(Style, char)> = line
+                    .iter()
+                    .flat_map(|(st, s)| printable(s).chars().map(move |c| (*st, c)).collect::<Vec<_>>())
+                    .collect();
                 if let Some(q) = &query {
                     overlay_hits(&mut cells, &find_in(&plain[i], q), hit == Some(i));
                 }
@@ -801,14 +830,23 @@ impl ViewerApp {
                 let room = text_room(width, text.len());
                 // Huge files are shown plain; the rest get highlighting from the first draw on.
                 if !*truncated && tab.highlight.is_none() {
-                    tab.highlight = FileHighlight::new(&tab.path, text.first().map_or("", String::as_str), scheme, theme.as_deref());
+                    tab.highlight = FileHighlight::new(
+                        &tab.path,
+                        text.first().map_or("", String::as_str),
+                        scheme,
+                        theme.as_deref(),
+                    );
                 }
                 let mut rows_left = self.height;
                 for i in tab.scroll..text.len() {
                     if rows_left == 0 {
                         break;
                     }
-                    let number = if tab.mark == Some(i) { Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD) } else { dim };
+                    let number = if tab.mark == Some(i) {
+                        Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                    } else {
+                        dim
+                    };
                     let gutter = match tab.marks.get(i).copied().flatten() {
                         Some(LineMark::Added) => Span::styled("▎", Style::new().fg(Color::Green)),
                         Some(LineMark::Modified) => Span::styled("▎", Style::new().fg(Color::Blue)),
@@ -819,8 +857,12 @@ impl ViewerApp {
                         Some(runs) => runs.to_vec(),
                         None => vec![(Color::Reset, text[i].clone())],
                     };
-                    let mut cells: Vec<(Style, char)> =
-                        runs.iter().flat_map(|(c, run)| printable(run).chars().map(move |ch| (Style::new().fg(*c), ch)).collect::<Vec<_>>()).collect();
+                    let mut cells: Vec<(Style, char)> = runs
+                        .iter()
+                        .flat_map(|(c, run)| {
+                            printable(run).chars().map(move |ch| (Style::new().fg(*c), ch)).collect::<Vec<_>>()
+                        })
+                        .collect();
                     if let Some(q) = &query {
                         overlay_hits(&mut cells, &find_in(&text[i], q), hit == Some(i));
                     }
@@ -844,7 +886,10 @@ impl ViewerApp {
                     }
                 }
                 if *truncated && footer.is_none() {
-                    footer = Some(Line::styled(format!("showing the first {}; open it elsewhere to see the rest", human_size(MAX_TEXT)), dim));
+                    footer = Some(Line::styled(
+                        format!("showing the first {}; open it elsewhere to see the rest", human_size(MAX_TEXT)),
+                        dim,
+                    ));
                 }
             }
             Body::Binary { size } => {
@@ -992,4 +1037,3 @@ fn text_room(width: usize, lines: usize) -> usize {
 fn rows_for(line: &str, room: usize) -> usize {
     line.chars().count().div_ceil(room.max(1)).max(1)
 }
-

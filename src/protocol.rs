@@ -41,8 +41,12 @@ impl Request {
                 "type": "open", "path": path.to_string_lossy(), "line": line, "diff": diff, "base": base_json(base),
             })
             .to_string(),
-            Request::Baseline { base } => serde_json::json!({ "type": "baseline", "base": base_json(base) }).to_string(),
-            Request::Edit { path, line } => serde_json::json!({ "type": "edit", "path": path.to_string_lossy(), "line": line }).to_string(),
+            Request::Baseline { base } => {
+                serde_json::json!({ "type": "baseline", "base": base_json(base) }).to_string()
+            }
+            Request::Edit { path, line } => {
+                serde_json::json!({ "type": "edit", "path": path.to_string_lossy(), "line": line }).to_string()
+            }
         }
     }
 
@@ -82,7 +86,8 @@ fn base_of(v: &serde_json::Value) -> Option<BaseRef> {
 /// Named by the end of the pane id: macOS caps socket paths at 104 bytes, and the whole id
 /// under `$TMPDIR` would not fit. The tail of a v7 UUID is random.
 pub fn socket_path(block: &str) -> std::io::Result<PathBuf> {
-    let base = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map_or_else(std::env::temp_dir, PathBuf::from);
+    let base =
+        std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map_or_else(std::env::temp_dir, PathBuf::from);
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     let dir = base.join(format!("twig-{uid}"));

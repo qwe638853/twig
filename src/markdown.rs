@@ -144,7 +144,9 @@ impl Renderer<'_> {
                 self.flush();
                 self.heading = Some(level);
                 let style = match level {
-                    HeadingLevel::H1 => Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+                    HeadingLevel::H1 => {
+                        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                    }
                     HeadingLevel::H2 => Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
                     _ => Style::new().add_modifier(Modifier::BOLD),
                 };
@@ -249,7 +251,8 @@ impl Renderer<'_> {
             TagEnd::Link => {
                 self.inline.pop();
                 if let Some((url, start)) = self.link.take() {
-                    let shown: String = self.words[start.min(self.words.len())..].iter().flatten().map(|(_, w)| w.as_str()).collect();
+                    let shown: String =
+                        self.words[start.min(self.words.len())..].iter().flatten().map(|(_, w)| w.as_str()).collect();
                     // The address after the text, unless the text already is the address.
                     if !url.is_empty() && shown.trim() != url && !url.starts_with('#') {
                         self.words.push(Some((Style::new(), " ".into())));
@@ -362,7 +365,8 @@ impl Renderer<'_> {
     }
 
     fn draw_code(&mut self, lang: &str, code: &str) {
-        let lines: Vec<String> = code.trim_end_matches('\n').split('\n').map(|l| printable(&l.replace('\t', "    "))).collect();
+        let lines: Vec<String> =
+            code.trim_end_matches('\n').split('\n').map(|l| printable(&l.replace('\t', "    "))).collect();
         let runs = crate::highlight::highlight_block(lang, &lines, self.scheme, self.theme);
         for (i, l) in lines.iter().enumerate() {
             let mut out = self.prefix(false);
@@ -380,8 +384,9 @@ impl Renderer<'_> {
         if cols == 0 {
             return;
         }
-        let mut widths: Vec<usize> =
-            (0..cols).map(|c| t.rows.iter().filter_map(|r| r.get(c)).map(|s| s.chars().count()).max().unwrap_or(0).max(1)).collect();
+        let mut widths: Vec<usize> = (0..cols)
+            .map(|c| t.rows.iter().filter_map(|r| r.get(c)).map(|s| s.chars().count()).max().unwrap_or(0).max(1))
+            .collect();
         // Narrow the widest columns until the table fits, separators included.
         let room = self.width.saturating_sub(3 * (cols - 1));
         while widths.iter().sum::<usize>() > room && widths.iter().any(|&w| w > 3) {

@@ -6,7 +6,11 @@ use support::{Repo, Tree};
 #[test]
 fn lists_folders_before_files_sorted_case_insensitively_with_dotfiles_but_not_dot_git() {
     let repo = Repo::new();
-    repo.write("b.txt", "").write("A.txt", "").write("src/main.rs", "").write("docs/x.md", "").write(".github/ci.yml", "");
+    repo.write("b.txt", "")
+        .write("A.txt", "")
+        .write("src/main.rs", "")
+        .write("docs/x.md", "")
+        .write(".github/ci.yml", "");
 
     let mut tree = Tree::open(repo.path());
 
@@ -16,7 +20,10 @@ fn lists_folders_before_files_sorted_case_insensitively_with_dotfiles_but_not_do
 #[test]
 fn hides_gitignored_entries() {
     let repo = Repo::new();
-    repo.write(".gitignore", "target/\n*.log\n").write("target/debug/app", "").write("app.log", "").write("main.rs", "");
+    repo.write(".gitignore", "target/\n*.log\n")
+        .write("target/debug/app", "")
+        .write("app.log", "")
+        .write("main.rs", "");
 
     let mut tree = Tree::open(repo.path());
 
@@ -186,7 +193,17 @@ fn marks_conflicted_files_with_a_bright_red_bang() {
     repo.git(&["checkout", "-q", "-b", "other"]).write("f.txt", "other\n").commit_all();
     repo.git(&["checkout", "-q", "main"]).write("f.txt", "main\n").commit_all();
     let merge = std::process::Command::new("git")
-        .args(["-C", repo.path().to_str().unwrap(), "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "other"])
+        .args([
+            "-C",
+            repo.path().to_str().unwrap(),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "merge",
+            "-q",
+            "other",
+        ])
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
         .unwrap();

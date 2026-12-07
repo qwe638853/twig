@@ -142,7 +142,19 @@ impl Tree {
 
     fn build(app: TreeApp, width: u16, height: u16) -> Self {
         let env = isolated_env();
-        let mut tree = Tree { app, env, lines: twig::git::LineCache::default(), git_runs: 0, watched: None, opened: Vec::new(), sent: Vec::new(), baselines: Vec::new(), diffs: Vec::new(), edits: Vec::new(), terminal: Terminal::new(TestBackend::new(width, height)).unwrap() };
+        let mut tree = Tree {
+            app,
+            env,
+            lines: twig::git::LineCache::default(),
+            git_runs: 0,
+            watched: None,
+            opened: Vec::new(),
+            sent: Vec::new(),
+            baselines: Vec::new(),
+            diffs: Vec::new(),
+            edits: Vec::new(),
+            terminal: Terminal::new(TestBackend::new(width, height)).unwrap(),
+        };
         tree.settle();
         tree.screen(); // the runtime draws once before any input arrives
         tree
@@ -340,10 +352,7 @@ impl Tree {
 
     /// The row whose name is `name`, as drawn.
     pub fn row(&mut self, name: &str) -> String {
-        self.full_rows()
-            .into_iter()
-            .find(|r| row_name(r) == name)
-            .unwrap_or_else(|| panic!("no row named {name}"))
+        self.full_rows().into_iter().find(|r| row_name(r) == name).unwrap_or_else(|| panic!("no row named {name}"))
     }
 
     /// The name on the selected row.
@@ -422,7 +431,12 @@ pub struct Viewer {
 impl Viewer {
     pub fn new(width: u16, height: u16) -> Self {
         let app = twig::viewer::ViewerApp::new(&isolated_env()).with_converter(twig::image::no_converter);
-        let mut v = Viewer { app, terminal: Terminal::new(TestBackend::new(width, height)).unwrap(), effects: Vec::new(), graphics: Vec::new() };
+        let mut v = Viewer {
+            app,
+            terminal: Terminal::new(TestBackend::new(width, height)).unwrap(),
+            effects: Vec::new(),
+            graphics: Vec::new(),
+        };
         v.screen();
         v
     }
@@ -439,7 +453,12 @@ impl Viewer {
     }
 
     pub fn open_at(&mut self, path: &Path, line: Option<u32>) -> &mut Self {
-        self.send(twig::viewer::Msg::Request(twig::protocol::Request::Open { path: path.to_path_buf(), line, diff: false, base: None }))
+        self.send(twig::viewer::Msg::Request(twig::protocol::Request::Open {
+            path: path.to_path_buf(),
+            line,
+            diff: false,
+            base: None,
+        }))
     }
 
     pub fn press(&mut self, key: &str) -> &mut Self {
@@ -488,7 +507,9 @@ impl Viewer {
         self.graphics.extend(self.app.take_graphics());
         let buf = self.terminal.backend().buffer();
         (0..buf.area.height)
-            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().trim_end().to_string())
+            .map(|y| {
+                (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().trim_end().to_string()
+            })
             .collect()
     }
 
@@ -551,19 +572,26 @@ impl Viewer {
     /// A viewer that uses the bundled theme `name` whatever the scheme.
     pub fn themed(width: u16, height: u16, name: &str) -> Self {
         let app = twig::viewer::ViewerApp::new(&isolated_env()).with_theme(Some(name.to_string()));
-        let mut v = Viewer { app, terminal: Terminal::new(TestBackend::new(width, height)).unwrap(), effects: Vec::new(), graphics: Vec::new() };
+        let mut v = Viewer {
+            app,
+            terminal: Terminal::new(TestBackend::new(width, height)).unwrap(),
+            effects: Vec::new(),
+            graphics: Vec::new(),
+        };
         v.screen();
         v
     }
 
     pub fn open_against(&mut self, path: &Path, base: Option<&str>) -> &mut Self {
-        let req = twig::protocol::Request::Open { path: path.to_path_buf(), line: None, diff: false, base: base_ref(base) };
+        let req =
+            twig::protocol::Request::Open { path: path.to_path_buf(), line: None, diff: false, base: base_ref(base) };
         self.send(twig::viewer::Msg::Request(req))
     }
 
     /// Opens `path` straight into its diff.
     pub fn open_diff(&mut self, path: &Path, base: Option<&str>) -> &mut Self {
-        let req = twig::protocol::Request::Open { path: path.to_path_buf(), line: None, diff: true, base: base_ref(base) };
+        let req =
+            twig::protocol::Request::Open { path: path.to_path_buf(), line: None, diff: true, base: base_ref(base) };
         self.send(twig::viewer::Msg::Request(req))
     }
 
@@ -584,7 +612,10 @@ impl Viewer {
             .filter_map(|y| {
                 let cells: Vec<String> = (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect();
                 let pad = cells.iter().take_while(|c| *c == " ").count();
-                let digits = cells[pad..].iter().take_while(|c| c.chars().all(|ch| ch.is_ascii_digit()) && !c.is_empty()).count();
+                let digits = cells[pad..]
+                    .iter()
+                    .take_while(|c| c.chars().all(|ch| ch.is_ascii_digit()) && !c.is_empty())
+                    .count();
                 if digits == 0 {
                     return None;
                 }
@@ -597,7 +628,8 @@ impl Viewer {
     /// The foreground colour where `text` first appears anywhere in the content.
     pub fn colour_of_text(&mut self, text: &str) -> Color {
         let screen = self.screen();
-        let line = screen.iter().skip(1).position(|l| l.contains(text)).unwrap_or_else(|| panic!("no {text} on screen")) + 1;
+        let line =
+            screen.iter().skip(1).position(|l| l.contains(text)).unwrap_or_else(|| panic!("no {text} on screen")) + 1;
         self.colour_on(line, text)
     }
 
@@ -688,7 +720,12 @@ impl Viewer {
         let mut env = isolated_env();
         env.icons = true;
         let app = twig::viewer::ViewerApp::new(&env).with_converter(twig::image::no_converter);
-        let mut v = Viewer { app, terminal: Terminal::new(TestBackend::new(width, height)).unwrap(), effects: Vec::new(), graphics: Vec::new() };
+        let mut v = Viewer {
+            app,
+            terminal: Terminal::new(TestBackend::new(width, height)).unwrap(),
+            effects: Vec::new(),
+            graphics: Vec::new(),
+        };
         v.screen();
         v
     }

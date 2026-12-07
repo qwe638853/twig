@@ -24,7 +24,8 @@ pub fn install(init: &Path, bin: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::write(dir.join("twig.lua"), MODULE)?;
 
-    let current = std::fs::read_to_string(init).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(String::new()) } else { Err(e) })?;
+    let current = std::fs::read_to_string(init)
+        .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(String::new()) } else { Err(e) })?;
     if init.exists() {
         std::fs::write(backup_path(init), &current)?;
     }

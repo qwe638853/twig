@@ -192,7 +192,8 @@ pub fn open_in_viewer(link: &ViewerLink, req: &crate::protocol::Request, focus: 
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("viewer: {}", err.trim().trim_start_matches("Error: ")));
     }
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| "viewer: unexpected reply from rex".to_string())?;
+    let v: serde_json::Value =
+        serde_json::from_slice(&out.stdout).map_err(|_| "viewer: unexpected reply from rex".to_string())?;
     let viewer = v["viewer"].as_str().ok_or("viewer: no pane in rex's reply")?;
     let created = v["created"].as_bool().unwrap_or(false);
     let socket = crate::protocol::socket_path(viewer).map_err(|e| format!("viewer: {e}"))?;
@@ -251,7 +252,11 @@ mod tests {
     #[test]
     fn follows_pwd_urls_from_this_machine() {
         for url in ["file:///tmp/a%20b", "file://localhost/tmp/a%20b", "file://my-mac.local/tmp/a%20b"] {
-            assert_eq!(cwd(parse_event(&pwd_event(url), "block:x", "my-mac.local")), Some(PathBuf::from("/tmp/a b")), "{url}");
+            assert_eq!(
+                cwd(parse_event(&pwd_event(url), "block:x", "my-mac.local")),
+                Some(PathBuf::from("/tmp/a b")),
+                "{url}"
+            );
         }
     }
 

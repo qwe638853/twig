@@ -50,7 +50,10 @@ fn setup_writes_the_module_and_appends_a_marked_require_block() {
     let block = &init[ORIGINAL.len()..];
     assert!(block.contains("-- >>> twig"));
     assert!(block.contains("require(\"twig\").setup{"));
-    assert!(block.contains(&format!("bin = \"{}\"", env!("CARGO_BIN_EXE_twig"))), "the block points at this binary: {block}");
+    assert!(
+        block.contains(&format!("bin = \"{}\"", env!("CARGO_BIN_EXE_twig"))),
+        "the block points at this binary: {block}"
+    );
     assert!(block.trim_end().ends_with("-- <<< twig"));
     assert!(config.read("twig.lua").contains("twig_tree"), "the Lua module defines the toggle action");
     assert_eq!(config.read("init.lua.bak-twig"), ORIGINAL, "init.lua is backed up first");

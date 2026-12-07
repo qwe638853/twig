@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -135,7 +135,33 @@ impl TreeApp {
     pub fn new(start: &Path, env: &Env) -> Self {
         let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
         let root = crate::git::toplevel(&start, env).unwrap_or_else(|| start.clone());
-        let mut app = TreeApp { root, env: env.clone(), expanded: HashSet::new(), rows: Vec::new(), sel: 0, offset: 0, height: 0, git: Snapshot::default(), show_counts: true, show_ignored: false, state_file: None, state: crate::state::State::default(), against: Against::Head, changes_only: false, ignores: ignore::gitignore::Gitignore::empty(), effects: Vec::new(), terminal: None, following: false, last_cwd: Some(start), finder: None, keymap: crate::keys::Keymap::defaults(crate::keys::Pane::Tree), keys_error: false, help: false, message: None, quit: false };
+        let mut app = TreeApp {
+            root,
+            env: env.clone(),
+            expanded: HashSet::new(),
+            rows: Vec::new(),
+            sel: 0,
+            offset: 0,
+            height: 0,
+            git: Snapshot::default(),
+            show_counts: true,
+            show_ignored: false,
+            state_file: None,
+            state: crate::state::State::default(),
+            against: Against::Head,
+            changes_only: false,
+            ignores: ignore::gitignore::Gitignore::empty(),
+            effects: Vec::new(),
+            terminal: None,
+            following: false,
+            last_cwd: Some(start),
+            finder: None,
+            keymap: crate::keys::Keymap::defaults(crate::keys::Pane::Tree),
+            keys_error: false,
+            help: false,
+            message: None,
+            quit: false,
+        };
         app.load_ignores();
         app.rebuild();
         app.refresh_git();
@@ -190,7 +216,11 @@ impl TreeApp {
                     self.message = Some(why.clone());
                 }
                 self.git = *snap;
-                let base = self.git.base.as_ref().map(|b| crate::protocol::BaseRef { commit: b.commit.clone(), name: b.branch.clone() });
+                let base = self
+                    .git
+                    .base
+                    .as_ref()
+                    .map(|b| crate::protocol::BaseRef { commit: b.commit.clone(), name: b.branch.clone() });
                 self.effects.push(Effect::Baseline(base));
                 self.rebuild();
                 if let Some(f) = self.finder.as_mut() {
@@ -252,7 +282,13 @@ impl TreeApp {
             "diff" => self.open_selected(true, true),
             "edit" => {
                 if let Some(row) = self.selected_row().filter(|r| !r.is_dir) {
-                    self.effects.push(Effect::Open(Open { path: row.path.clone(), line: None, focus: true, diff: false, edit: true }));
+                    self.effects.push(Effect::Open(Open {
+                        path: row.path.clone(),
+                        line: None,
+                        focus: true,
+                        diff: false,
+                        edit: true,
+                    }));
                 }
             }
             "find" => self.open_finder(),
@@ -384,7 +420,9 @@ impl TreeApp {
                 return;
             }
             Outcome::Reveal(path) => (path, None),
-            Outcome::Open(path, line) => (path.clone(), Some(Effect::Open(Open { path, line, focus: true, diff: false, edit: false }))),
+            Outcome::Open(path, line) => {
+                (path.clone(), Some(Effect::Open(Open { path, line, focus: true, diff: false, edit: false })))
+            }
         };
         self.finder = None;
         self.reveal(&path);
@@ -656,7 +694,13 @@ impl TreeApp {
             if rows.iter().any(|r| r.path == path) {
                 continue;
             }
-            rows.push(Row { name: printable(&first.as_os_str().to_string_lossy()), is_dir: path != changed, path, depth, ignored: false });
+            rows.push(Row {
+                name: printable(&first.as_os_str().to_string_lossy()),
+                is_dir: path != changed,
+                path,
+                depth,
+                ignored: false,
+            });
         }
         sort_rows(&mut rows);
         rows
@@ -703,7 +747,10 @@ impl TreeApp {
             spans.extend([sep(), baseline]);
         }
         if self.changes_only {
-            spans.extend([sep(), Span::styled(format!("changed only ({})", self.changed_files().count()), Style::new().fg(Color::Cyan))]);
+            spans.extend([
+                sep(),
+                Span::styled(format!("changed only ({})", self.changed_files().count()), Style::new().fg(Color::Cyan)),
+            ]);
         }
         if self.terminal.is_some() && !self.following {
             spans.extend([sep(), Span::raw("paused")]);
@@ -730,8 +777,11 @@ impl TreeApp {
             };
             let prefix = format!("{}{chevron}", "│ ".repeat(row.depth));
             let icon = self.env.icons.then(|| {
-                let (glyph, colour) =
-                    if row.is_dir { crate::icons::folder(self.is_open(&row.path)) } else { crate::icons::file(&row.name) };
+                let (glyph, colour) = if row.is_dir {
+                    crate::icons::folder(self.is_open(&row.path))
+                } else {
+                    crate::icons::file(&row.name)
+                };
                 Span::styled(format!("{glyph} "), Style::new().fg(colour))
             });
             let (style, mark) = match (self.git.files.get(&row.path), self.git.dirs.get(&row.path)) {
@@ -744,7 +794,8 @@ impl TreeApp {
                 Some(c) if self.show_counts && !row.is_dir => count_spans(*c),
                 _ => Vec::new(),
             };
-            let name_width = Span::raw(&prefix).width() + icon.as_ref().map_or(0, Span::width) + Span::raw(&row.name).width();
+            let name_width =
+                Span::raw(&prefix).width() + icon.as_ref().map_or(0, Span::width) + Span::raw(&row.name).width();
             let counts_width: usize = counts.iter().map(Span::width).sum::<usize>() + 1;
             // Counts never squeeze the name: they need a space on either side of them to show.
             if counts.is_empty() || name_width + 1 + counts_width + 1 > width {
@@ -830,8 +881,12 @@ pub(crate) fn printable(s: &str) -> String {
 pub(crate) fn draw_help(frame: &mut Frame, keymap: &crate::keys::Keymap) {
     let area = frame.area();
     let bindings = keymap.bindings();
-    let keys_width = bindings.iter().map(|(_, k, _)| k.join(" ").chars().count()).max().unwrap_or(0).min(area.width as usize / 2);
-    let mut lines = vec![Line::styled("Keys — any key closes this; change them in keys.conf (twig keys)", Style::new().add_modifier(Modifier::BOLD))];
+    let keys_width =
+        bindings.iter().map(|(_, k, _)| k.join(" ").chars().count()).max().unwrap_or(0).min(area.width as usize / 2);
+    let mut lines = vec![Line::styled(
+        "Keys — any key closes this; change them in keys.conf (twig keys)",
+        Style::new().add_modifier(Modifier::BOLD),
+    )];
     for (_, keys, desc) in bindings {
         let keys = if keys.is_empty() { "—".to_string() } else { keys.join(" ") };
         lines.push(Line::from(vec![
@@ -842,4 +897,3 @@ pub(crate) fn draw_help(frame: &mut Frame, keymap: &crate::keys::Keymap) {
     frame.render_widget(ratatui::widgets::Clear, area);
     frame.render_widget(Paragraph::new(lines), area);
 }
-

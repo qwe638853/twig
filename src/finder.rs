@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
+use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
-use ratatui::Frame;
 
 use crate::env::Env;
 use crate::git::Snapshot;
@@ -141,13 +141,13 @@ impl Finder {
         scored.sort_by(|a, b| {
             b.0.cmp(&a.0)
                 .then(b.1.cmp(&a.1))
-                .then_with(|| if by_length { files[a.2].rel.len().cmp(&files[b.2].rel.len()) } else { std::cmp::Ordering::Equal })
+                .then_with(|| {
+                    if by_length { files[a.2].rel.len().cmp(&files[b.2].rel.len()) } else { std::cmp::Ordering::Equal }
+                })
                 .then_with(|| files[a.2].rel.cmp(&files[b.2].rel))
         });
         self.results = scored.into_iter().map(|(_, _, i)| i).collect();
-        self.sel = keep
-            .and_then(|k| self.results.iter().position(|&i| files[i].path == k))
-            .unwrap_or(0);
+        self.sel = keep.and_then(|k| self.results.iter().position(|&i| files[i].path == k)).unwrap_or(0);
     }
 
     fn selected(&self) -> Option<&Path> {
@@ -204,7 +204,8 @@ impl Finder {
         frame.render_widget(Clear, area);
         let width = area.width as usize;
         let prompt = format!("/ {}", printable(&self.query));
-        let mut lines = vec![Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Cyan)), Span::raw(printable(&self.query))])];
+        let mut lines =
+            vec![Line::from(vec![Span::styled("/ ", Style::new().fg(Color::Cyan)), Span::raw(printable(&self.query))])];
         let height = (area.height as usize).saturating_sub(1);
         if self.sel < self.offset {
             self.offset = self.sel;

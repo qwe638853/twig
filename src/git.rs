@@ -160,10 +160,7 @@ fn text_lines(bytes: &[u8]) -> Option<u32> {
 impl Snapshot {
     /// Deleted files under `dir`, at any depth.
     pub fn deleted_under<'a>(&'a self, dir: &'a Path) -> impl Iterator<Item = &'a Path> + 'a {
-        self.files
-            .iter()
-            .filter(move |(p, s)| s.kind == Kind::Deleted && p.starts_with(dir))
-            .map(|(p, _)| p.as_path())
+        self.files.iter().filter(move |(p, s)| s.kind == Kind::Deleted && p.starts_with(dir)).map(|(p, _)| p.as_path())
     }
 }
 
@@ -171,9 +168,7 @@ impl Snapshot {
 /// repository, the snapshot is empty.
 pub fn snapshot(dir: &Path, env: &Env, against: Against, cache: &mut LineCache) -> Snapshot {
     let Some(top) = toplevel(dir, env) else { return Snapshot::default() };
-    let out = git(&top, env)
-        .args(["status", "--porcelain=v1", "-z", "-b", "--untracked-files=all"])
-        .output();
+    let out = git(&top, env).args(["status", "--porcelain=v1", "-z", "-b", "--untracked-files=all"]).output();
     let mut snap = match out {
         Ok(out) if out.status.success() => parse_status(&top, &out.stdout),
         _ => return Snapshot::default(),
@@ -393,7 +388,8 @@ pub fn line_marks(file: &Path, base: Option<&str>, env: &Env) -> Vec<(usize, Lin
     if from.starts_with('-') {
         return Vec::new();
     }
-    let Ok(out) = git(&top, env).args(["diff", "--no-ext-diff", "--no-textconv", "-U0", from, "--", &spec]).output() else {
+    let Ok(out) = git(&top, env).args(["diff", "--no-ext-diff", "--no-textconv", "-U0", from, "--", &spec]).output()
+    else {
         return Vec::new();
     };
     if !out.status.success() {

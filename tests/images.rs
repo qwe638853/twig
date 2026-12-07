@@ -81,7 +81,8 @@ fn large_images_go_in_4096_byte_chunks() {
     assert!(chunks[0].contains(",m=1;"));
     assert!(chunks[1].starts_with("m=1;"));
     assert!(chunks[2].starts_with("m=0;"));
-    let payloads: Vec<usize> = chunks.iter().map(|c| c.split_once(';').unwrap().1.trim_end_matches("\x1b\\").len()).collect();
+    let payloads: Vec<usize> =
+        chunks.iter().map(|c| c.split_once(';').unwrap().1.trim_end_matches("\x1b\\").len()).collect();
     assert_eq!(&payloads[..2], [4096, 4096], "every chunk but the last is full");
     assert!(payloads[2] <= 4096);
 }
@@ -211,5 +212,9 @@ fn a_fifo_named_like_an_image_is_refused_without_blocking() {
     let text_fifo = dir.join("notes.txt");
     assert!(std::process::Command::new("mkfifo").arg(&text_fifo).status().unwrap().success());
     v.open(&text_fifo);
-    assert_eq!(v.body(), vec!["can't show notes.txt: not a regular file"], "a text-named FIFO doesn't hang the viewer either");
+    assert_eq!(
+        v.body(),
+        vec!["can't show notes.txt: not a regular file"],
+        "a text-named FIFO doesn't hang the viewer either"
+    );
 }

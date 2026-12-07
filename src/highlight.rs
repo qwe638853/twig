@@ -115,4 +115,3 @@ pub fn highlight_block(lang: &str, lines: &[String], scheme: Scheme, custom: Opt
     }
     Some(h.done)
 }
-

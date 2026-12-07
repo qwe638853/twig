@@ -187,8 +187,11 @@ fn csi(b: &[u8]) -> Step {
         Some(&p @ (b'<' | b'?')) => (Some(p), &body[1..]),
         _ => (None, body),
     };
-    let params: Vec<u16> =
-        std::str::from_utf8(body).unwrap_or("").split(';').map(|p| p.split(':').next().unwrap_or("").parse().unwrap_or(0)).collect();
+    let params: Vec<u16> = std::str::from_utf8(body)
+        .unwrap_or("")
+        .split(';')
+        .map(|p| p.split(':').next().unwrap_or("").parse().unwrap_or(0))
+        .collect();
     let p = |i: usize| params.get(i).copied().unwrap_or(0);
     let input = match (private, fin) {
         (Some(b'?'), b'n') if p(0) == 997 => match p(1) {
@@ -321,12 +324,20 @@ mod tests {
     #[test]
     fn colour_scheme_reports() {
         assert_eq!(keys(b"\x1b[?997;1n"), vec![Input::Scheme(Scheme::Dark)]);
-        assert_eq!(keys(b"\x1b[?997;2nj"), vec![Input::Scheme(Scheme::Light), k(KeyCode::Char('j'), KeyModifiers::NONE)]);
+        assert_eq!(
+            keys(b"\x1b[?997;2nj"),
+            vec![Input::Scheme(Scheme::Light), k(KeyCode::Char('j'), KeyModifiers::NONE)]
+        );
     }
 
     #[test]
     fn sgr_mouse() {
-        let click = MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 4, row: 0, modifiers: KeyModifiers::NONE };
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 4,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
         let wheel = MouseEvent { kind: MouseEventKind::ScrollDown, column: 9, row: 9, modifiers: KeyModifiers::NONE };
         assert_eq!(
             keys(b"\x1b[<0;5;1M\x1b[<65;10;10M"),
@@ -348,7 +359,10 @@ mod tests {
         assert_eq!(keys(b"\x1b[102;9u"), vec![k(KeyCode::Char('f'), KeyModifiers::SUPER)], "cmd+f");
         assert_eq!(keys(b"\x1b[120;3u"), vec![k(KeyCode::Char('x'), KeyModifiers::ALT)]);
         assert_eq!(keys(b"\x1b[100;5u"), vec![k(KeyCode::Char('d'), KeyModifiers::CONTROL)]);
-        assert_eq!(keys(b"\x1b[13u\x1b[9;2u"), vec![k(KeyCode::Enter, KeyModifiers::NONE), k(KeyCode::BackTab, KeyModifiers::SHIFT)]);
+        assert_eq!(
+            keys(b"\x1b[13u\x1b[9;2u"),
+            vec![k(KeyCode::Enter, KeyModifiers::NONE), k(KeyCode::BackTab, KeyModifiers::SHIFT)]
+        );
         assert_eq!(keys(b"\x1b[1;9A"), vec![k(KeyCode::Up, KeyModifiers::SUPER)]);
         assert_eq!(keys(b"\x1b[57441u"), vec![], "a lone shift");
         assert_eq!(keys(b"\x1b[?1u"), vec![], "the answer to a flags query");

@@ -82,7 +82,13 @@ enum ViewerJob {
     Baseline(Option<twig::protocol::BaseRef>),
 }
 
-fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Option<String>, icons: bool) -> std::io::Result<()> {
+fn run_tree(
+    dir: &std::path::Path,
+    follow: Option<&str>,
+    find: bool,
+    theme: Option<String>,
+    icons: bool,
+) -> std::io::Result<()> {
     let mut env = Env::from_user();
     env.icons &= icons;
     let (tx, rx) = mpsc::channel::<Msg>();
@@ -102,7 +108,9 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
     // Terminals without it ignore the request.
     let _ = ratatui::crossterm::execute!(
         std::io::stdout(),
-        ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        ratatui::crossterm::event::PushKeyboardEnhancementFlags(
+            ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+        )
     );
     if let Err(e) = terminal.draw(|f| app.draw(f)) {
         ratatui::restore();
@@ -174,7 +182,8 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
     let tree_block = std::env::var("REX_BLOCK").unwrap_or_default();
     let followed = follow.map(str::to_string);
     thread::spawn(move || {
-        let link = twig::rex::ViewerLink { tree: &tree_block, terminal: followed.as_deref(), theme: theme.as_deref(), icons };
+        let link =
+            twig::rex::ViewerLink { tree: &tree_block, terminal: followed.as_deref(), theme: theme.as_deref(), icons };
         let mut base = None;
         // The viewer last reached; baseline updates go only there and never open one.
         let mut socket: Option<PathBuf> = None;
@@ -184,7 +193,12 @@ fn run_tree(dir: &std::path::Path, follow: Option<&str>, find: bool, theme: Opti
                     let req = if open.edit {
                         twig::protocol::Request::Edit { path: open.path, line: open.line }
                     } else {
-                        twig::protocol::Request::Open { path: open.path, line: open.line, diff: open.diff, base: base.clone() }
+                        twig::protocol::Request::Open {
+                            path: open.path,
+                            line: open.line,
+                            diff: open.diff,
+                            base: base.clone(),
+                        }
                     };
                     match twig::rex::open_in_viewer(&link, &req, open.focus) {
                         Ok(s) => socket = Some(s),
@@ -419,7 +433,9 @@ fn view(args: &[String]) -> ExitCode {
         match arg.as_str() {
             "--theme" => theme = rest.next().cloned(),
             "--no-icons" => icons = false,
-            "--height" => height = rest.next().and_then(|h| h.parse::<f64>().ok()).filter(|h| (0.05..=0.95).contains(h)),
+            "--height" => {
+                height = rest.next().and_then(|h| h.parse::<f64>().ok()).filter(|h| (0.05..=0.95).contains(h))
+            }
             s => {
                 eprintln!("twig: unexpected {s}\n{USAGE}");
                 return ExitCode::FAILURE;
@@ -572,19 +588,25 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
                         {
                             use std::io::Write;
                             let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_OFF.as_bytes());
-        let _ = std::io::stdout().write_all(twig::input::KEYBOARD_OFF.as_bytes());
+                            let _ = std::io::stdout().write_all(twig::input::KEYBOARD_OFF.as_bytes());
                         }
-                        let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
+                        let _ = ratatui::crossterm::execute!(
+                            std::io::stdout(),
+                            ratatui::crossterm::event::DisableMouseCapture
+                        );
                         ratatui::restore();
                         let editor = std::env::var("EDITOR").ok();
                         let cmd = twig::actions::editor_command(editor.as_deref(), twig::actions::on_path, &path, line);
                         let ran = std::process::Command::new(&cmd[0]).args(&cmd[1..]).status();
                         terminal = ratatui::init();
-                        let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
+                        let _ = ratatui::crossterm::execute!(
+                            std::io::stdout(),
+                            ratatui::crossterm::event::EnableMouseCapture
+                        );
                         {
                             use std::io::Write;
                             let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_ON.as_bytes());
-        let _ = std::io::stdout().write_all(twig::input::KEYBOARD_ON.as_bytes());
+                            let _ = std::io::stdout().write_all(twig::input::KEYBOARD_ON.as_bytes());
                             let _ = std::io::stdout().flush();
                         }
                         let _ = terminal.clear();

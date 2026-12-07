@@ -104,7 +104,10 @@ fn question_mark_shows_the_current_bindings_and_any_key_closes_it() {
     let screen = tree.screen();
     assert!(screen[0].starts_with("Keys"));
     assert!(screen.iter().any(|l| l.starts_with("x ") && l.ends_with("move down")), "{screen:#?}");
-    assert!(screen.iter().any(|l| l.starts_with("—") && l.ends_with("close the tree")), "an unbound action shows a dash");
+    assert!(
+        screen.iter().any(|l| l.starts_with("—") && l.ends_with("close the tree")),
+        "an unbound action shows a dash"
+    );
 
     tree.press("x");
     assert_eq!(tree.selected(), "a", "the key that closes help does nothing else");
@@ -179,7 +182,8 @@ fn viewer_help_lists_the_viewer_s_bindings() {
 
 #[test]
 fn twig_keys_prints_every_action_commented_out() {
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_twig")).arg("keys").env_remove("REX_BLOCK").output().unwrap();
+    let out =
+        std::process::Command::new(env!("CARGO_BIN_EXE_twig")).arg("keys").env_remove("REX_BLOCK").output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
 
@@ -189,7 +193,11 @@ fn twig_keys_prints_every_action_commented_out() {
     }
     assert!(text.contains("# down          = j down                 # move down"));
     // Uncommenting the whole file gives exactly the defaults, with no errors.
-    let uncommented: String = text.lines().map(|l| l.strip_prefix("# ").filter(|r| r.contains(" = ")).unwrap_or(l)).collect::<Vec<_>>().join("\n");
+    let uncommented: String = text
+        .lines()
+        .map(|l| l.strip_prefix("# ").filter(|r| r.contains(" = ")).unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n");
     for pane in [twig::keys::Pane::Tree, twig::keys::Pane::Viewer] {
         let (_, errors) = twig::keys::Keymap::parse(pane, &uncommented);
         assert!(errors.is_empty(), "{errors:?}");

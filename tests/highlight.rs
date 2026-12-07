@@ -25,13 +25,11 @@ fn gutter_marks_added_modified_and_deleted_lines_against_head() {
 
     assert_eq!(
         v.gutter(),
-        vec![
-            NONE.0, "▎", NONE.0, NONE.0, "▎", "▁"
-        ]
-        .into_iter()
-        .zip([Color::Reset, Color::Blue, Color::Reset, Color::Reset, Color::Green, Color::Red])
-        .map(|(s, c)| g(s, c))
-        .collect::<Vec<_>>(),
+        vec![NONE.0, "▎", NONE.0, NONE.0, "▎", "▁"]
+            .into_iter()
+            .zip([Color::Reset, Color::Blue, Color::Reset, Color::Reset, Color::Green, Color::Red])
+            .map(|(s, c)| g(s, c))
+            .collect::<Vec<_>>(),
         "line 2 modified, a line added after 4, line 6 deleted after 5"
     );
 }

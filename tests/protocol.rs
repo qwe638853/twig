@@ -35,7 +35,12 @@ fn an_open_request_reaches_the_viewer_and_shows_the_file_at_its_line() {
 #[test]
 fn an_open_request_without_a_line_round_trips() {
     let (_dir, path, _guard, rx) = listening();
-    let req = Request::Open { path: "/tmp/a b/ü.rs".into(), line: None, diff: true, base: support::base_ref(Some("0123abcd")) };
+    let req = Request::Open {
+        path: "/tmp/a b/ü.rs".into(),
+        line: None,
+        diff: true,
+        base: support::base_ref(Some("0123abcd")),
+    };
 
     send(&path, &req).unwrap();
 
@@ -52,7 +57,11 @@ fn unknown_and_malformed_lines_are_ignored() {
     drop(conn);
 
     let got = rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert_eq!(got, Request::Open { path: "/x".into(), line: Some(3), diff: true, base: None }, "unknown fields are ignored too");
+    assert_eq!(
+        got,
+        Request::Open { path: "/x".into(), line: Some(3), diff: true, base: None },
+        "unknown fields are ignored too"
+    );
     assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
@@ -88,6 +97,10 @@ fn a_baseline_request_round_trips_and_only_carries_a_hash() {
     let got: Vec<Request> = (0..3).map(|_| rx.recv_timeout(Duration::from_secs(2)).unwrap()).collect();
     assert_eq!(
         got,
-        [Request::Baseline { base: support::base_ref(Some("4f2a9c0e")) }, Request::Baseline { base: None }, Request::Baseline { base: None }]
+        [
+            Request::Baseline { base: support::base_ref(Some("4f2a9c0e")) },
+            Request::Baseline { base: None },
+            Request::Baseline { base: None }
+        ]
     );
 }

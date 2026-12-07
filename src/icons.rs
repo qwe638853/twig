@@ -30,7 +30,11 @@ const TYPES: &[Entry] = &[
     (&[".gitignore", ".gitattributes", ".gitmodules", ".gitkeep"], '\u{e702}', (0xf1, 0x4e, 0x32)),
     (&["dockerfile", ".dockerfile", "docker-compose.yml", "compose.yaml"], '\u{f308}', (0x24, 0x96, 0xed)),
     (&["makefile", "justfile"], '\u{e615}', (0x6d, 0x80, 0x86)),
-    (&[".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svg", ".tif", ".tiff", ".heic"], '\u{f1c5}', (0xa0, 0x74, 0xc4)),
+    (
+        &[".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svg", ".tif", ".tiff", ".heic"],
+        '\u{f1c5}',
+        (0xa0, 0x74, 0xc4),
+    ),
     (&[".pdf"], '\u{f1c1}', (0xe5, 0x39, 0x35)),
     (&[".zip", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".7z"], '\u{f1c6}', (0xaf, 0xb4, 0x2b)),
     (&[".txt", "license", "licence", "copying"], '\u{f15c}', (0x89, 0x89, 0x89)),

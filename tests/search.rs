@@ -109,7 +109,11 @@ fn w_wraps_long_lines_and_unwraps_them() {
     dir.write("f.txt", &format!("{}\nshort\n", "abcdefghij".repeat(5)));
     let mut v = Viewer::new(22, 10); // 20 columns of text beside "1 "
 
-    assert_eq!(v.open(&dir.join("f.txt")).body(), vec!["1 abcdefghijabcdefghij", "2 short"], "off by default: cut at the edge");
+    assert_eq!(
+        v.open(&dir.join("f.txt")).body(),
+        vec!["1 abcdefghijabcdefghij", "2 short"],
+        "off by default: cut at the edge"
+    );
     v.press("w");
     assert_eq!(v.body(), vec!["1 abcdefghijabcdefghij", "  abcdefghijabcdefghij", "  abcdefghij", "2 short"]);
     v.press("w");
@@ -171,12 +175,17 @@ fn e_in_the_tree_asks_the_viewer_to_edit() {
 #[test]
 fn the_editor_command_uses_editor_then_nvim_then_vi() {
     let file = Path::new("/p/a b.rs");
-    let words = |cmd: Vec<std::ffi::OsString>| cmd.into_iter().map(|w| w.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let words =
+        |cmd: Vec<std::ffi::OsString>| cmd.into_iter().map(|w| w.to_string_lossy().into_owned()).collect::<Vec<_>>();
 
     assert_eq!(words(editor_command(Some("hx"), |_| true, file, 7)), ["hx", "+7", "/p/a b.rs"]);
     assert_eq!(words(editor_command(Some("code -w"), |_| true, file, 7)), ["code", "-w", "+7", "/p/a b.rs"]);
     assert_eq!(words(editor_command(None, |n| n == "nvim", file, 1)), ["nvim", "+1", "/p/a b.rs"]);
-    assert_eq!(words(editor_command(Some("  "), |n| n == "nvim", file, 1)), ["nvim", "+1", "/p/a b.rs"], "a blank EDITOR is unset");
+    assert_eq!(
+        words(editor_command(Some("  "), |n| n == "nvim", file, 1)),
+        ["nvim", "+1", "/p/a b.rs"],
+        "a blank EDITOR is unset"
+    );
     assert_eq!(words(editor_command(None, |_| false, file, 3)), ["vi", "+3", "/p/a b.rs"]);
 }
 
