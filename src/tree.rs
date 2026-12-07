@@ -13,6 +13,7 @@ use ratatui::widgets::Paragraph;
 use crate::env::Env;
 use crate::finder::{self, Finder, Outcome};
 use crate::git::{self, Against, Kind, Snapshot};
+use crate::text::printable;
 
 /// Something that happened, fed to the tree.
 #[derive(Debug)]
@@ -863,18 +864,6 @@ pub(crate) fn style_for(kind: Kind) -> Style {
         Kind::Deleted => s.fg(Color::Red).add_modifier(Modifier::CROSSED_OUT),
         Kind::Conflict => s.fg(Color::LightRed).add_modifier(Modifier::BOLD),
     }
-}
-
-/// `s` with control characters and bidirectional overrides replaced by `?`, so a file name
-/// can never send escape sequences to the terminal or reorder what is drawn around it.
-pub(crate) fn printable(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            c if c.is_control() => '?',
-            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '?',
-            c => c,
-        })
-        .collect()
 }
 
 /// The key help over the whole pane: every action with its current keys.

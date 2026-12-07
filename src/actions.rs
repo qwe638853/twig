@@ -133,7 +133,7 @@ pub fn show_in_file_manager(path: &Path) -> Result<(), String> {
 }
 
 /// Opens `path` with the default application: `open` on macOS, `xdg-open` on a Linux desktop,
-/// else `rex open`, which sends the file to the computer running the Rex app and opens it there.
+/// else `rex open`, which sends the file to the Rex app's computer and opens it there.
 pub fn open_default(path: &Path) -> Result<(), String> {
     let mut why = String::new();
     for cmd in openers(cfg!(target_os = "macos"), has_desktop()) {
@@ -151,7 +151,7 @@ pub fn open_default(path: &Path) -> Result<(), String> {
 pub fn last_line(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    crate::tree::printable(line.trim_start_matches("Error: "))
+    crate::text::printable(line.trim_start_matches("Error: "))
 }
 
 /// The commands `open_default` tries, in order.

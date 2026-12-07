@@ -16,7 +16,7 @@ use crate::git::LineMark;
 use crate::highlight::FileHighlight;
 use crate::input::Scheme;
 use crate::protocol::{BaseRef, Request};
-use crate::tree::printable;
+use crate::text::printable;
 
 /// Text files are shown up to this size, then cut with a notice.
 pub const MAX_TEXT: u64 = 2 * 1024 * 1024;

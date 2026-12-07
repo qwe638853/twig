@@ -24,6 +24,14 @@ _Avoid_: Jump, focus, locate, reveal in Finder (that is **Show in file manager**
 Opening the system file manager (Finder on macOS) at a file's folder with that file selected.
 _Avoid_: Reveal in Finder, open folder
 
+**Open with default app**:
+Handing a file to the system's default application for its type. On a remote Rex server with no desktop it goes through `rex open`, which sends the file to the Rex app's computer and opens it there.
+_Avoid_: Launch, open externally, open in app
+
+**Remote Rex server**:
+A Rex server on another machine (for example a Linux box reached over ssh) whose sessions the Rex app shows. twig runs on that machine, beside the session's terminals; the Rex app, the clipboard and the desktop are on the user's own computer.
+_Avoid_: Remote host, Rex client (that is the app), devbox
+
 **Line counts**:
 The `+N −M` beside a changed file: lines added and removed against the current baseline, with every line of an untracked text file counted as added. Folders never carry them.
 _Avoid_: Diff stats, numstat, churn

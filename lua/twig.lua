@@ -22,7 +22,7 @@ local FIND_INPUT = "\27[24~"
 local VIEWER = "twig viewer"
 -- The OS of the twig that `bin` names; setup-rex fills it in.
 local BUILT_FOR = "@TWIG_OS@"
--- Starts the tree. Rex runs the pane on the host that owns the session, which for a remote
+-- Starts the tree. Rex runs the pane on the Rex server that owns the session, which for a remote
 -- Rex server isn't the machine whose twig `bin` names (and whose path may not exist there,
 -- or, as with OrbStack, run the binary back on the Mac). So `bin` is used only on a host of
 -- the same OS where it exists; anywhere else, the twig on that host's PATH.

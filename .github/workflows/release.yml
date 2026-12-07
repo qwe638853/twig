@@ -144,5 +144,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Formula/twig.rb
-          git commit -m "twig $VERSION"
-          git push
+          # Re-running a release leaves the formula as it was; that's not a failure.
+          if git diff --cached --quiet; then
+            echo "Formula/twig.rb is already up to date for $VERSION"
+          else
+            git commit -m "twig $VERSION"
+            git push
+          fi

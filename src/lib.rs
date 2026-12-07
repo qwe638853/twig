@@ -14,5 +14,6 @@ pub mod protocol;
 pub mod rex;
 pub mod setup;
 pub mod state;
+pub mod text;
 pub mod tree;
 pub mod viewer;

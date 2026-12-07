@@ -13,7 +13,8 @@ use ratatui::widgets::{Clear, Paragraph};
 
 use crate::env::Env;
 use crate::git::Snapshot;
-use crate::tree::{count_spans, printable, style_for};
+use crate::text::printable;
+use crate::tree::{count_spans, style_for};
 
 /// Listing stops here, so a huge directory can't stall the finder.
 const MAX_FILES: usize = 200_000;

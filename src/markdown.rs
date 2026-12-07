@@ -5,7 +5,7 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::input::Scheme;
-use crate::tree::printable;
+use crate::text::printable;
 
 /// One drawn line: styled runs of text.
 pub type StyledLine = Vec<(Style, String)>;

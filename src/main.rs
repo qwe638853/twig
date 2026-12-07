@@ -281,20 +281,10 @@ fn run_tree(
                     }
                     Effect::Copy(text) => twig::actions::copy(&text, &mut std::io::stdout()),
                     Effect::ShowInFileManager(path) => {
-                        let tx = tx.clone();
-                        thread::spawn(move || {
-                            if let Err(why) = twig::actions::show_in_file_manager(&path) {
-                                let _ = tx.send(Msg::Notice(why));
-                            }
-                        });
+                        spawn_noticed(&tx, Msg::Notice, move || twig::actions::show_in_file_manager(&path));
                     }
                     Effect::OpenDefault(path) => {
-                        let tx = tx.clone();
-                        thread::spawn(move || {
-                            if let Err(why) = twig::actions::open_default(&path) {
-                                let _ = tx.send(Msg::Notice(why));
-                            }
-                        });
+                        spawn_noticed(&tx, Msg::Notice, move || twig::actions::open_default(&path));
                     }
                     Effect::Watch(root) => {
                         if let (Ok(mut current), Some(w)) = (watched.lock(), watcher.as_mut()) {
@@ -583,12 +573,7 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
                         thread::spawn(move || twig::rex::focus_labelled(&me, "twig"));
                     }
                     Effect::OpenDefault(path) => {
-                        let tx = tx.clone();
-                        thread::spawn(move || {
-                            if let Err(why) = twig::actions::open_default(&path) {
-                                let _ = tx.send(Msg::Notice(why));
-                            }
-                        });
+                        spawn_noticed(&tx, Msg::Notice, move || twig::actions::open_default(&path));
                     }
                     Effect::Edit(path, line) => {
                         // Take the terminal back from the input reader, hand it to the editor,
@@ -669,6 +654,21 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
 }
 
 /// The contents of `keys.conf`, or nothing when there is none (or it isn't a sane file).
+/// Runs `action` on its own thread; if it fails, its reason reaches the pane's status line
+/// through `notice`.
+fn spawn_noticed<M: Send + 'static>(
+    tx: &mpsc::Sender<M>,
+    notice: fn(String) -> M,
+    action: impl FnOnce() -> Result<(), String> + Send + 'static,
+) {
+    let tx = tx.clone();
+    thread::spawn(move || {
+        if let Err(why) = action() {
+            let _ = tx.send(notice(why));
+        }
+    });
+}
+
 fn read_keys_conf() -> String {
     use std::io::Read;
     let Some(path) = twig::keys::conf_path() else { return String::new() };
