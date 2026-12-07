@@ -49,9 +49,11 @@ jobs:
       TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      # rustup is preinstalled on GitHub's runners; no third-party action in the release path.
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          rustup default stable
       - name: Build
         run: |
           if [[ "$TARGET" == *-linux-musl ]]; then
