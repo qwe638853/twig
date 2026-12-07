@@ -25,9 +25,9 @@ fn gutter_marks_added_modified_and_deleted_lines_against_head() {
 
     assert_eq!(
         v.gutter(),
-        vec![NONE.0, "▎", NONE.0, NONE.0, "▎", "▁"]
+        vec![NONE.0, "~", NONE.0, NONE.0, "+", "-"]
             .into_iter()
-            .zip([Color::Reset, Color::Blue, Color::Reset, Color::Reset, Color::Green, Color::Red])
+            .zip([Color::Reset, Color::Yellow, Color::Reset, Color::Reset, Color::Green, Color::Red])
             .map(|(s, c)| g(s, c))
             .collect::<Vec<_>>(),
         "line 2 modified, a line added after 4, line 6 deleted after 5"
@@ -55,7 +55,7 @@ fn an_untracked_file_is_all_added_and_a_file_outside_git_has_no_marks() {
     let mut v = Viewer::new(30, 10);
 
     v.open(&repo.join("new.txt"));
-    assert_eq!(v.gutter(), vec![g("▎", Color::Green), g("▎", Color::Green)]);
+    assert_eq!(v.gutter(), vec![g("+", Color::Green), g("+", Color::Green)]);
     v.open(&outside.join("loose.txt"));
     assert_eq!(v.gutter(), plain(1));
 }
@@ -76,7 +76,10 @@ fn gutter_marks_follow_the_baseline_sent_with_the_open() {
 
     v.open_against(&repo.join("f.txt"), Some(&base));
 
-    assert_eq!(v.gutter(), vec![NONE, ("▎", Color::Blue), NONE].into_iter().map(|(s, c)| g(s, c)).collect::<Vec<_>>());
+    assert_eq!(
+        v.gutter(),
+        vec![NONE, ("~", Color::Yellow), NONE].into_iter().map(|(s, c)| g(s, c)).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -87,7 +90,7 @@ fn a_baseline_message_remeasures_every_open_file() {
     assert_eq!(v.gutter(), plain(3), "committed on the branch, so unchanged against HEAD");
 
     v.baseline(Some(&base));
-    assert_eq!(v.gutter()[1], g("▎", Color::Blue));
+    assert_eq!(v.gutter()[1], g("~", Color::Yellow));
 
     v.baseline(None);
     assert_eq!(v.gutter(), plain(3));
@@ -103,7 +106,7 @@ fn marks_are_measured_again_when_the_file_changes() {
     repo.write("f.txt", "1\n2\n3\n");
     v.changed(&repo.join("f.txt"));
 
-    assert_eq!(v.gutter(), vec![g(" ", Color::Reset), g(" ", Color::Reset), g("▎", Color::Green)]);
+    assert_eq!(v.gutter(), vec![g(" ", Color::Reset), g(" ", Color::Reset), g("+", Color::Green)]);
 }
 
 const CODE: &str = "fn main() {\n    let x = 1;\n}\n";
@@ -180,4 +183,18 @@ fn highlighting_far_down_a_file_works_without_drawing_what_is_above() {
 
     let comment = v.colour_of_text("still");
     assert_ne!(v.colour_of_text("fn after"), comment, "the comment was closed: state carried from line 1");
+}
+
+#[test]
+fn the_gutter_is_number_sign_bar() {
+    let repo = Repo::new();
+    repo.write("f.txt", "one\ntwo\n");
+    repo.commit_all();
+    repo.write("f.txt", "one\nTWO\nthree\n");
+    let mut v = Viewer::new(30, 8);
+
+    v.open(&repo.join("f.txt"));
+
+    let screen = v.screen();
+    assert_eq!(&screen[1..4], ["1  │ one", "2 ~│ TWO", "3 +│ three"]);
 }

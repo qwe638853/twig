@@ -537,8 +537,12 @@ impl Viewer {
     }
 
     /// The content lines below the strip, right-trimmed, without empty ones at the end.
+    /// The content lines, with the gutter written compactly as the line number followed directly
+    /// by its change sign (`"12+text"`, `"12 text"`; a wrapped row as spaces): what each test
+    /// checks is the text and the numbering, not the gutter's spacing, which
+    /// `the_gutter_is_number_sign_bar` checks once.
     pub fn body(&mut self) -> Vec<String> {
-        let mut lines: Vec<String> = self.screen().into_iter().skip(1).collect();
+        let mut lines: Vec<String> = self.screen().into_iter().skip(1).map(|l| compact_gutter(&l)).collect();
         while lines.last().is_some_and(String::is_empty) {
             lines.pop();
         }
@@ -600,7 +604,7 @@ impl Viewer {
         self.send(twig::viewer::Msg::Scheme(scheme))
     }
 
-    /// The gutter of every numbered line on screen: the cell right after the line number.
+    /// The gutter of every numbered line on screen: the change sign after the line number.
     pub fn gutter(&mut self) -> Vec<(String, Color)> {
         self.terminal.draw(|f| self.app.draw(f)).unwrap();
         let buf = self.terminal.backend().buffer().clone();
@@ -615,7 +619,7 @@ impl Viewer {
                 if digits == 0 {
                     return None;
                 }
-                let cell = &buf[((pad + digits) as u16, y)];
+                let cell = &buf[((pad + digits + 1) as u16, y)];
                 Some((cell.symbol().to_string(), cell.fg))
             })
             .collect()
@@ -738,4 +742,21 @@ pub fn row_text(buf: &ratatui::buffer::Buffer, y: u16) -> String {
         x += twig::text::width(symbol).max(1) as u16;
     }
     out
+}
+
+/// `"  12 +│ text"` as `"  12+text"`, and a wrapped row `"     │ text"` as `"    text"`; any other
+/// line (rendered Markdown, messages) as it is.
+pub fn compact_gutter(line: &str) -> String {
+    let Some(k) = line.find('│') else { return line.to_string() };
+    let head: Vec<char> = line[..k].chars().collect();
+    let n = head.len();
+    if n < 2 || head[n - 2] != ' ' || !head[..n - 2].iter().all(|c| c.is_ascii_digit() || *c == ' ') {
+        return line.to_string();
+    }
+    let rest = &line[k + '│'.len_utf8()..];
+    let rest = rest.strip_prefix(' ').unwrap_or(rest);
+    let mut out: String = head[..n - 2].iter().collect();
+    out.push(head[n - 1]);
+    out.push_str(rest);
+    out.trim_end().to_string()
 }

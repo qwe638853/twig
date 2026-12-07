@@ -847,10 +847,13 @@ impl ViewerApp {
                     } else {
                         dim
                     };
+                    // Like vim-gitgutter: + added, ~ changed, - lines deleted after this one.
+                    let sign =
+                        |s: &'static str, c: Color| Span::styled(s, Style::new().fg(c).add_modifier(Modifier::BOLD));
                     let gutter = match tab.marks.get(i).copied().flatten() {
-                        Some(LineMark::Added) => Span::styled("▎", Style::new().fg(Color::Green)),
-                        Some(LineMark::Modified) => Span::styled("▎", Style::new().fg(Color::Blue)),
-                        Some(LineMark::DeletedAfter) => Span::styled("▁", Style::new().fg(Color::Red)),
+                        Some(LineMark::Added) => sign("+", Color::Green),
+                        Some(LineMark::Modified) => sign("~", Color::Yellow),
+                        Some(LineMark::DeletedAfter) => sign("-", Color::Red),
                         None => Span::raw(" "),
                     };
                     let runs: Vec<(Color, String)> = match tab.highlight.as_mut().and_then(|h| h.line(text, i)) {
@@ -877,10 +880,11 @@ impl ViewerApp {
                             break;
                         }
                         let mut spans = if k == 0 {
-                            vec![Span::styled(format!("{:>digits$}", i + 1), number), gutter.clone()]
+                            vec![Span::styled(format!("{:>digits$} ", i + 1), number), gutter.clone()]
                         } else {
-                            vec![Span::raw(" ".repeat(digits + 1))]
+                            vec![Span::raw(" ".repeat(digits + 2))]
                         };
+                        spans.push(Span::styled("│ ", dim));
                         spans.extend(group(chunk));
                         lines.push(Line::from(spans));
                         rows_left -= 1;
@@ -1030,10 +1034,14 @@ fn group(cells: &[(Style, char)]) -> Vec<Span<'static>> {
     spans
 }
 
-/// How many characters of text fit beside the line numbers of a `lines`-line file.
+/// How many columns of text fit beside the gutter of a `lines`-line file: the line number, a
+/// space, the change sign, then `│ `.
 fn text_room(width: usize, lines: usize) -> usize {
-    width.saturating_sub(lines.max(1).to_string().len() + 1).max(1)
+    width.saturating_sub(lines.max(1).to_string().len() + GUTTER_EXTRA).max(1)
 }
+
+/// The gutter's columns besides the line number: ` `, the sign, `│`, ` `.
+const GUTTER_EXTRA: usize = 4;
 
 /// How many rows `line` takes when wrapped to `room` columns.
 fn rows_for(line: &str, room: usize) -> usize {

@@ -107,7 +107,7 @@ fn search_works_in_a_diff_too() {
 fn w_wraps_long_lines_and_unwraps_them() {
     let dir = Repo::plain();
     dir.write("f.txt", &format!("{}\nshort\n", "abcdefghij".repeat(5)));
-    let mut v = Viewer::new(22, 10); // 20 columns of text beside "1 "
+    let mut v = Viewer::new(25, 10); // 20 columns of text beside the gutter "1  │ "
 
     assert_eq!(
         v.open(&dir.join("f.txt")).body(),
@@ -206,7 +206,7 @@ fn an_edit_round_trips_over_the_socket() {
 fn w_wraps_cjk_text_by_columns_without_losing_a_character() {
     let dir = Repo::plain();
     dir.write("f.txt", "一二三四五六七八九十一二三四五\n");
-    let mut v = Viewer::new(12, 10); // 10 columns of text beside "1 ": five CJK characters
+    let mut v = Viewer::new(15, 10); // 10 columns of text beside "1  │ ": five CJK characters
 
     assert_eq!(v.open(&dir.join("f.txt")).body(), vec!["1 一二三四五"], "off: cut at the edge, not past it");
     v.press("w");
