@@ -474,6 +474,7 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
     let (pause_r, pause_w) = (fds[0], fds[1]);
     let (paused_tx, paused_rx) = mpsc::channel::<()>();
     let (resume_tx, resume_rx) = mpsc::channel::<()>();
+    let winch_r = notify_on_resize()?;
     thread::spawn(move || {
         let mut buf: Vec<u8> = Vec::new();
         let mut chunk = [0u8; 1024];
@@ -481,13 +482,24 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
             let mut polled = [
                 libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 },
                 libc::pollfd { fd: pause_r, events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: winch_r, events: libc::POLLIN, revents: 0 },
             ];
-            // SAFETY: two valid pollfds; no timeout, so this only wakes on input.
-            if unsafe { libc::poll(polled.as_mut_ptr(), 2, -1) } < 0 {
+            // SAFETY: three valid pollfds; no timeout, so this only wakes on input.
+            if unsafe { libc::poll(polled.as_mut_ptr(), 3, -1) } < 0 {
                 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                     continue;
                 }
                 break;
+            }
+            if polled[2].revents != 0 {
+                let mut drain = [0u8; 64];
+                // SAFETY: reading into the drain buffer, at most its length; the pipe doesn't block.
+                while unsafe { libc::read(winch_r, drain.as_mut_ptr().cast(), drain.len()) } > 0 {}
+                let (w, h) = ratatui::crossterm::terminal::size().unwrap_or((0, 0));
+                if input_tx.send(Msg::Input(ratatui::crossterm::event::Event::Resize(w, h))).is_err() {
+                    return;
+                }
+                continue;
             }
             if polled[1].revents != 0 {
                 let mut b = [0u8; 1];
@@ -616,12 +628,18 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
                 let _ = out.flush();
             }
             let Ok(msg) = rx.recv() else { return Ok(()) };
-            app.handle(msg);
-            while let Ok(msg) = rx.try_recv() {
+            let mut resized = false;
+            for msg in std::iter::once(msg).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
+                resized |= matches!(msg, Msg::Input(ratatui::crossterm::event::Event::Resize(..)));
                 app.handle(msg);
             }
             if app.should_quit() {
                 return Ok(());
+            }
+            // Draw every cell again: the terminal may have cut lines while the pane was
+            // narrower, and a pane narrowed and widened back looks unchanged to ratatui.
+            if resized {
+                terminal.clear()?;
             }
         }
     })();
@@ -634,6 +652,36 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
     }
     ratatui::restore();
     result
+}
+
+/// The read end of a pipe that gets a byte whenever the pane is resized (SIGWINCH). The
+/// viewer reads input with its own parser, so crossterm, which would watch for this, never does.
+fn notify_on_resize() -> std::io::Result<i32> {
+    static WRITE_END: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+    extern "C" fn on_winch(_: libc::c_int) {
+        let fd = WRITE_END.load(std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: write() is async-signal-safe; one byte from a one-byte buffer.
+        unsafe { libc::write(fd, b"w".as_ptr().cast(), 1) };
+    }
+    let mut fds = [0; 2];
+    // SAFETY: pipe() fills the two-element array it is given; fcntl() and sigaction() get
+    // valid descriptors and a zeroed, then filled, sigaction.
+    unsafe {
+        if libc::pipe(fds.as_mut_ptr()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        for fd in fds {
+            libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK);
+        }
+        WRITE_END.store(fds[1], std::sync::atomic::Ordering::Relaxed);
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_winch as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        if libc::sigaction(libc::SIGWINCH, &action, std::ptr::null_mut()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(fds[0])
 }
 
 /// Whether stdin has bytes to read within `ms` milliseconds.
