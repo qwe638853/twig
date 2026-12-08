@@ -180,6 +180,17 @@ pub const KEYBOARD_OFF: &str = "\x1b[<u";
 pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
 pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
 
+/// What the viewer asks of the terminal while it runs: clicks and wheel steps, colour-scheme
+/// reports and unambiguous keys.
+pub fn viewer_modes_on() -> String {
+    [MOUSE_ON, REPORT_SCHEME_ON, KEYBOARD_ON].concat()
+}
+
+/// Undoes `viewer_modes_on`.
+pub fn viewer_modes_off() -> String {
+    [REPORT_SCHEME_OFF, KEYBOARD_OFF, MOUSE_OFF].concat()
+}
+
 fn csi(b: &[u8]) -> Step {
     // ESC [ params final, where the final byte is 0x40..=0x7e.
     let Some(end) = b.iter().skip(2).position(|&c| (0x40..=0x7e).contains(&c)).map(|i| i + 2) else {

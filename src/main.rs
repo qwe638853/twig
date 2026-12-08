@@ -103,10 +103,7 @@ fn run_tree(
     // Draw before setting anything else up: watching a large tree takes a while, and the
     // tree should appear at once (target: within 100 ms).
     let mut terminal = ratatui::init();
-    let _ = {
-        use std::io::Write;
-        std::io::stdout().write_all(twig::input::MOUSE_ON.as_bytes())
-    };
+    write_terminal(twig::input::MOUSE_ON);
     // Unambiguous keys (kitty keyboard protocol): Esc at once, cmd+ and alt+ bindable.
     // Terminals without it ignore the request.
     let _ = ratatui::crossterm::execute!(
@@ -317,6 +314,8 @@ fn run_tree(
                 app.handle(msg);
             }
             if resized {
+                // Draw every cell again: see the viewer's loop.
+                terminal.clear()?;
                 let _ = resized_tx.send(());
             }
             if app.should_quit() {
@@ -325,10 +324,7 @@ fn run_tree(
         }
     })();
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::PopKeyboardEnhancementFlags);
-    let _ = {
-        use std::io::Write;
-        std::io::stdout().write_all(twig::input::MOUSE_OFF.as_bytes())
-    };
+    write_terminal(twig::input::MOUSE_OFF);
     ratatui::restore();
     result
 }
@@ -484,7 +480,7 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
                 libc::pollfd { fd: pause_r, events: libc::POLLIN, revents: 0 },
                 libc::pollfd { fd: winch_r, events: libc::POLLIN, revents: 0 },
             ];
-            // SAFETY: three valid pollfds; no timeout, so this only wakes on input.
+            // SAFETY: three valid pollfds; no timeout, so this only wakes on input, a pause or a resize.
             if unsafe { libc::poll(polled.as_mut_ptr(), 3, -1) } < 0 {
                 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                     continue;
@@ -549,13 +545,7 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
     let mut watched: Vec<PathBuf> = Vec::new();
 
     let mut terminal = ratatui::init();
-    {
-        use std::io::Write;
-        let _ = std::io::stdout().write_all(twig::input::MOUSE_ON.as_bytes());
-        let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_ON.as_bytes());
-        let _ = std::io::stdout().write_all(twig::input::KEYBOARD_ON.as_bytes());
-        let _ = std::io::stdout().flush();
-    }
+    write_terminal(&twig::input::viewer_modes_on());
     let result = (|| -> std::io::Result<()> {
         loop {
             for effect in app.take_effects() {
@@ -586,24 +576,13 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
                         // SAFETY: writing one byte from a one-byte buffer to our own pipe.
                         unsafe { libc::write(pause_w, b"p".as_ptr().cast(), 1) };
                         let _ = paused_rx.recv();
-                        {
-                            use std::io::Write;
-                            let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_OFF.as_bytes());
-                            let _ = std::io::stdout().write_all(twig::input::KEYBOARD_OFF.as_bytes());
-                            let _ = std::io::stdout().write_all(twig::input::MOUSE_OFF.as_bytes());
-                        }
+                        write_terminal(&twig::input::viewer_modes_off());
                         ratatui::restore();
                         let editor = std::env::var("EDITOR").ok();
                         let cmd = twig::actions::editor_command(editor.as_deref(), twig::actions::on_path, &path, line);
                         let ran = std::process::Command::new(&cmd[0]).args(&cmd[1..]).status();
                         terminal = ratatui::init();
-                        {
-                            use std::io::Write;
-                            let _ = std::io::stdout().write_all(twig::input::MOUSE_ON.as_bytes());
-                            let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_ON.as_bytes());
-                            let _ = std::io::stdout().write_all(twig::input::KEYBOARD_ON.as_bytes());
-                            let _ = std::io::stdout().flush();
-                        }
+                        write_terminal(&twig::input::viewer_modes_on());
                         let _ = terminal.clear();
                         let _ = resume_tx.send(());
                         app.handle(Msg::FsChanged(vec![path]));
@@ -646,10 +625,8 @@ fn run_viewer(theme: Option<String>, icons: bool) -> std::io::Result<()> {
     {
         use std::io::Write;
         let _ = std::io::stdout().write_all(&app.release_graphics());
-        let _ = std::io::stdout().write_all(twig::input::REPORT_SCHEME_OFF.as_bytes());
-        let _ = std::io::stdout().write_all(twig::input::KEYBOARD_OFF.as_bytes());
-        let _ = std::io::stdout().write_all(twig::input::MOUSE_OFF.as_bytes());
     }
+    write_terminal(&twig::input::viewer_modes_off());
     ratatui::restore();
     result
 }
@@ -660,8 +637,13 @@ fn notify_on_resize() -> std::io::Result<i32> {
     static WRITE_END: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
     extern "C" fn on_winch(_: libc::c_int) {
         let fd = WRITE_END.load(std::sync::atomic::Ordering::Relaxed);
-        // SAFETY: write() is async-signal-safe; one byte from a one-byte buffer.
-        unsafe { libc::write(fd, b"w".as_ptr().cast(), 1) };
+        // SAFETY: write() is async-signal-safe; one byte from a one-byte buffer. errno is put
+        // back, since the signal can land between another call and its caller reading errno.
+        unsafe {
+            let errno = *errno_location();
+            libc::write(fd, b"w".as_ptr().cast(), 1);
+            *errno_location() = errno;
+        }
     }
     let mut fds = [0; 2];
     // SAFETY: pipe() fills the two-element array it is given; fcntl() and sigaction() get
@@ -682,6 +664,26 @@ fn notify_on_resize() -> std::io::Result<i32> {
         }
     }
     Ok(fds[0])
+}
+
+/// This thread's errno.
+#[cfg(target_os = "macos")]
+unsafe fn errno_location() -> *mut libc::c_int {
+    // SAFETY: always returns this thread's errno.
+    unsafe { libc::__error() }
+}
+#[cfg(not(target_os = "macos"))]
+unsafe fn errno_location() -> *mut libc::c_int {
+    // SAFETY: always returns this thread's errno.
+    unsafe { libc::__errno_location() }
+}
+
+/// Writes `s` to the terminal at once.
+fn write_terminal(s: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let _ = out.write_all(s.as_bytes());
+    let _ = out.flush();
 }
 
 /// Whether stdin has bytes to read within `ms` milliseconds.
