@@ -140,15 +140,24 @@ def main():
             "XDG_STATE_HOME": os.path.join(work, "state"),
         }
 
-        # The tree: time to its first frame, then memory and CPU while nothing happens.
-        start = time.monotonic()
-        pid, fd = spawn([twig, "tree", repo], {**env, "REX_BLOCK": "block:bench-tree"})
-        seen = b""
-        while b"SAMPLE" not in seen and time.monotonic() - start < 5:
-            r, _, _ = select.select([fd], [], [], 0.01)
-            if r:
-                seen += os.read(fd, 65536)
-        results["first_draw_ms"] = (time.monotonic() - start) * 1000
+        # The tree: time to its first frame, then memory and CPU while nothing happens. The
+        # first tree on a new repository also warms git and the file cache, which a busy CI
+        # runner can stretch to several times the usual start-up, so one is opened and closed
+        # before the one that is timed.
+        def first_frame():
+            start = time.monotonic()
+            pid, fd = spawn([twig, "tree", repo], {**env, "REX_BLOCK": "block:bench-tree"})
+            seen = b""
+            while b"SAMPLE" not in seen and time.monotonic() - start < 5:
+                r, _, _ = select.select([fd], [], [], 0.01)
+                if r:
+                    seen += os.read(fd, 65536)
+            return pid, fd, (time.monotonic() - start) * 1000
+
+        pid, fd, _ = first_frame()
+        os.close(fd)  # first, so a tree blocked writing to the full pty gets an error and exits
+        stop(pid)
+        pid, fd, results["first_draw_ms"] = first_frame()
         drain(fd, 2)  # let the first git run and the watcher settle
         cpu0 = cpu_seconds(pid)
         drain(fd, IDLE_SECONDS)
