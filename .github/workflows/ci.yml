@@ -1,11 +1,8 @@
 name: CI
 
-# Manual only while the repository is private (Actions minutes; macOS counts tenfold).
-# Run scripts/check.sh and scripts/check.sh --linux locally instead.
-# Once the repository is public, Actions is free; restore:
-#   push:
-#   pull_request:
 on:
+  push:
+  pull_request:
   workflow_dispatch:
 
 jobs:
