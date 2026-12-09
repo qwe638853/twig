@@ -1,10 +1,15 @@
-# twig
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/logo-dark.svg">
+    <img alt="twig" src="docs/img/logo-light.svg" width="240">
+  </picture>
+</h1>
 
-A lightweight project tree and read-only file viewer for the [Rex](https://www.superlogical.com/rex) terminal.
-
-twig sits beside the terminal you work in, usually the one running your coding agent. It shows the project's files coloured by git status with `+N −M` line counts, follows the terminal's working directory, and opens files, diffs, rendered Markdown and images in a viewer pane without leaving Rex. It is one small Rust binary, driven by file-system events rather than polling: the idle tree uses about 8 MB and no CPU. It is inspired by [frex](https://github.com/antonarhipov/frex) by Anton Arhipov (see [Credits](#credits)).
+<p align="center">A lightweight project tree and read-only file viewer for the <a href="https://www.superlogical.com/rex">Rex</a> terminal.</p>
 
 ![twig in a Rex tab: the file tree with changed files and line counts, comparing the branch with main, a diff in the viewer, rendered Markdown, an image, and Go to File](docs/img/demo.gif)
+
+twig sits beside the terminal you work in, usually the one running your coding agent. It shows the project's files coloured by git status with `+N −M` line counts, follows the terminal's working directory, and opens files, diffs, rendered Markdown and images in a viewer pane without leaving Rex. It is one small Rust binary, driven by file-system events rather than polling: the idle tree uses about 8 MB and no CPU. It is inspired by [frex](https://github.com/antonarhipov/frex) by Anton Arhipov (see [Credits](#credits)).
 
 ## Install
 
