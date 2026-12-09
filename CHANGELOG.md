@@ -8,5 +8,8 @@ The first public release.
 - Switch the baseline between HEAD and the merge-base with the base branch (`b`), and use the changes view to list only the files that differ from it (`c`).
 - A read-only viewer pane: syntax highlighting that follows Rex's light or dark appearance, changed-line marks, diffs, search, soft wrap, rendered Markdown and images.
 - Go to File (`/`, Cmd+Shift+O), sending paths to the terminal, copying paths, and editing in `$EDITOR`.
+- The viewer scrolls one row per wheel or trackpad step, and redraws as soon as its pane is resized.
+- Nerd Font file icons, which can be turned off.
 - Every key can be rebound in `keys.conf`; the tree remembers its width.
 - Works on a remote Rex server on Linux as well as on macOS; Open with default app reaches your Mac through `rex open`.
+- Install with Homebrew (`qwe638853/tap/twig`), the `curl | sh` install script, release archives for macOS and Linux (arm64 and x86_64) with `SHA256SUMS`, or `cargo install --git`. `twig setup-rex` adds twig to Rex.
