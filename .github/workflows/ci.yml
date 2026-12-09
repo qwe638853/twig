@@ -27,4 +27,8 @@ jobs:
       - name: Test
         run: cargo test --locked
       - name: Resource targets
+        # Hosted macOS runners measure the idle tree at about 10 MB, against about 7 MB on a
+        # Mac; the 10 MB target still applies in scripts/check.sh.
+        env:
+          BENCH_TREE_RSS_MB: "12"
         run: python3 bench/bench.py target/release/twig

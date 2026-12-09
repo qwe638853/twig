@@ -9,6 +9,9 @@ Measures, in a pseudo-terminal and without Rex (a stand-in REX_BLOCK is enough):
   - the idle tree's CPU time over IDLE_SECONDS                target: none (under 1% of a core)
   - `twig view` resident memory with a highlighted file open target: under 30 MB
 and exits 1 if any target is missed. Uses the standard library only.
+
+Each target can be changed through an environment variable named after it in capitals,
+such as BENCH_TREE_RSS_MB=12, for machines that measure differently (CI runners).
 """
 
 import fcntl
@@ -28,6 +31,7 @@ import time
 
 IDLE_SECONDS = float(os.environ.get("IDLE_SECONDS", "10"))
 TARGETS = {"first_draw_ms": 100.0, "tree_rss_mb": 10.0, "idle_cpu_pct": 1.0, "viewer_rss_mb": 30.0}
+TARGETS = {key: float(os.environ.get(f"BENCH_{key.upper()}", value)) for key, value in TARGETS.items()}
 
 
 def git(repo, *args):
