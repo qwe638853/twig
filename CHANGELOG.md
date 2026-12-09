@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- `twig setup-rex` from a Homebrew install now records Homebrew's `bin/twig` link instead of the versioned `Cellar` path, which `brew upgrade` deletes. If you installed 0.1.0 with Homebrew, run `twig setup-rex` again after upgrading.
+
 ## 0.1.0
 
 The first public release.

@@ -1,6 +1,6 @@
 [package]
 name = "twig"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "A lightweight project tree and read-only viewer for the Rex terminal"
 license = "MIT"
