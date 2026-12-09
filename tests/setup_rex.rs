@@ -156,3 +156,42 @@ fn the_written_module_knows_which_os_its_twig_is_for() {
     assert!(module.contains(&format!("local BUILT_FOR = \"{}\"", std::env::consts::OS)));
     assert!(!module.contains("@TWIG_OS@"));
 }
+
+/// A Homebrew-style prefix in a temporary folder: `Cellar/twig/0.1.0/bin/twig`, and
+/// `bin/twig` linked to `link_to` (relative to the prefix) when given.
+fn brew_prefix(link_to: Option<&str>) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().canonicalize().unwrap();
+    let cellar_bin = prefix.join("Cellar/twig/0.1.0/bin");
+    std::fs::create_dir_all(&cellar_bin).unwrap();
+    std::fs::write(cellar_bin.join("twig"), "").unwrap();
+    std::fs::create_dir_all(prefix.join("bin")).unwrap();
+    if let Some(target) = link_to {
+        std::os::unix::fs::symlink(prefix.join(target), prefix.join("bin/twig")).unwrap();
+    }
+    (dir, prefix)
+}
+
+#[test]
+fn a_homebrew_binary_is_recorded_by_its_link_that_survives_upgrades() {
+    let (_dir, prefix) = brew_prefix(Some("Cellar/twig/0.1.0/bin/twig"));
+    let cellar = prefix.join("Cellar/twig/0.1.0/bin/twig");
+    assert_eq!(twig::setup::stable_bin(&cellar), prefix.join("bin/twig"));
+}
+
+#[test]
+fn a_homebrew_binary_keeps_its_own_path_when_the_link_is_missing_or_elsewhere() {
+    let (_dir, prefix) = brew_prefix(None);
+    let cellar = prefix.join("Cellar/twig/0.1.0/bin/twig");
+    assert_eq!(twig::setup::stable_bin(&cellar), cellar);
+
+    let (_dir, prefix) = brew_prefix(Some("Cellar/twig/0.1.0/bin"));
+    let cellar = prefix.join("Cellar/twig/0.1.0/bin/twig");
+    assert_eq!(twig::setup::stable_bin(&cellar), cellar);
+}
+
+#[test]
+fn a_binary_outside_homebrew_keeps_its_path() {
+    let path = Path::new("/home/me/.cargo/bin/twig");
+    assert_eq!(twig::setup::stable_bin(path), path);
+}

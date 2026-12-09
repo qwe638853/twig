@@ -336,7 +336,7 @@ fn setup_rex(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let bin = match std::env::current_exe().and_then(|p| p.canonicalize()) {
-        Ok(p) => p,
+        Ok(p) => twig::setup::stable_bin(&p),
         Err(e) => {
             eprintln!("twig: can't find my own path: {e}");
             return ExitCode::FAILURE;

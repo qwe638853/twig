@@ -23,6 +23,21 @@ pub fn module() -> String {
     MODULE.replace("@TWIG_OS@", std::env::consts::OS)
 }
 
+/// The path to record for the binary at `bin` (already canonical). Homebrew installs it under
+/// `PREFIX/Cellar/twig/VERSION/` and deletes that folder on upgrade, so when `PREFIX/bin/twig`
+/// leads to the same file, that link is used: it keeps working after `brew upgrade`.
+pub fn stable_bin(bin: &Path) -> PathBuf {
+    let parts: Vec<_> = bin.components().collect();
+    let link = parts.iter().position(|c| c.as_os_str() == "Cellar").and_then(|i| {
+        let prefix: PathBuf = parts[..i].iter().collect();
+        Some(prefix.join("bin").join(bin.file_name()?))
+    });
+    match link {
+        Some(link) if link.canonicalize().is_ok_and(|p| p == bin) => link,
+        _ => bin.to_path_buf(),
+    }
+}
+
 /// Writes the module next to `init` and adds (or refreshes) the marked block that loads it.
 pub fn install(init: &Path, bin: &Path) -> std::io::Result<()> {
     let dir = init.parent().unwrap_or(Path::new("."));
