@@ -110,14 +110,14 @@ fn w_wraps_long_lines_and_unwraps_them() {
     let mut v = Viewer::new(25, 10); // 20 columns of text beside the gutter "1  │ "
 
     assert_eq!(
-        v.open(&dir.join("f.txt")).body(),
-        vec!["1 abcdefghijabcdefghij", "2 short"],
-        "off by default: cut at the edge"
+        v.open(&dir.join("f.txt")).body()[..2],
+        ["1 abcdefghijabcdefghi›", "2 short"],
+        "off by default: cut at the edge, marked"
     );
     v.press("w");
     assert_eq!(v.body(), vec!["1 abcdefghijabcdefghij", "  abcdefghijabcdefghij", "  abcdefghij", "2 short"]);
     v.press("w");
-    assert_eq!(v.body().len(), 2);
+    assert_eq!(v.body()[..2], ["1 abcdefghijabcdefghi›", "2 short"]);
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn w_wraps_cjk_text_by_columns_without_losing_a_character() {
     dir.write("f.txt", "一二三四五六七八九十一二三四五\n");
     let mut v = Viewer::new(15, 10); // 10 columns of text beside "1  │ ": five CJK characters
 
-    assert_eq!(v.open(&dir.join("f.txt")).body(), vec!["1 一二三四五"], "off: cut at the edge, not past it");
+    assert_eq!(v.open(&dir.join("f.txt")).body()[..1], ["1 一二三四 ›"], "off: cut at the edge, not past it");
     v.press("w");
     assert_eq!(v.body(), vec!["1 一二三四五", "  六七八九十", "  一二三四五"]);
 }
@@ -244,4 +244,45 @@ fn the_wheel_scrolls_one_line_at_a_time_without_wrapping() {
     assert!(v.body()[0].trim_start().starts_with("2 "), "{:?}", v.body());
     v.wheel(false).wheel(false);
     assert!(v.body()[0].trim_start().starts_with("1 "), "stops at the top: {:?}", v.body());
+}
+
+#[test]
+fn a_cut_line_ends_in_a_mark_and_a_line_that_fits_does_not() {
+    let dir = Repo::plain();
+    dir.write("f.txt", &format!("{}\n{}\n", "abcdefghij".repeat(5), "x".repeat(20)));
+    let mut v = Viewer::new(25, 10); // 20 columns of text beside the gutter
+
+    assert_eq!(v.open(&dir.join("f.txt")).body()[..2], ["1 abcdefghijabcdefghi›", "2 xxxxxxxxxxxxxxxxxxxx"]);
+}
+
+#[test]
+fn the_footer_says_how_to_see_cut_lines_until_wrap_is_on() {
+    let dir = Repo::plain();
+    dir.write("long.txt", &format!("short\n{}\n", "abcdefghij".repeat(5)));
+    dir.write("short.txt", "short\n");
+    let mut v = Viewer::new(30, 10);
+
+    v.open(&dir.join("short.txt"));
+    assert_eq!(v.status_line(), "", "nothing cut, no hint");
+    v.open(&dir.join("long.txt"));
+    assert_eq!(v.status_line(), "long lines cut — w to wrap");
+    v.press("/");
+    assert_eq!(v.status_line(), "/", "the search prompt comes first");
+    v.press("esc").press("w");
+    assert_eq!(v.status_line(), "", "wrapped: nothing cut");
+}
+
+#[test]
+fn turning_wrap_off_at_the_end_keeps_the_last_line_above_the_hint() {
+    let dir = Repo::plain();
+    let lines: String = (1..=20).map(|i| format!("{i} {}\n", "x".repeat(40))).collect();
+    dir.write("f.txt", &format!("{lines}last\n"));
+    let mut v = Viewer::new(30, 8);
+    v.open(&dir.join("f.txt")).press_all(&["w", "G"]);
+
+    v.press("w");
+
+    let body = v.body();
+    assert_eq!(body.last().unwrap(), "long lines cut — w to wrap");
+    assert_eq!(body[body.len() - 2], "21 last", "the last line is just above the hint");
 }

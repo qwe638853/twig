@@ -117,7 +117,7 @@ The mouse works too: a click selects, a second click opens, and the wheel scroll
 | `]` `[`, Tab / Shift+Tab, `1`–`9`, `x` / `q` | switch viewer tabs, close one (or click the strip) |
 | `d` | contents ⇄ diff against the baseline |
 | `m` | rendered Markdown ⇄ source |
-| `w` | soft wrap |
+| `w` | soft wrap, in contents and diffs (a cut line ends in `›`) |
 | `/`, `n` / `N` | search; next / previous match |
 | `e` | edit in `$EDITOR +line` (else `nvim`, else `vi`), then come back |
 | `O` | open with the default app |

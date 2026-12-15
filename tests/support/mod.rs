@@ -658,6 +658,12 @@ pub fn base_ref(commit: Option<&str>) -> Option<twig::protocol::BaseRef> {
 }
 
 impl Viewer {
+    /// The cell at column `x`, row `y` of the pane.
+    pub fn cell_at(&mut self, x: u16, y: u16) -> ratatui::buffer::Cell {
+        self.terminal.draw(|f| self.app.draw(f)).unwrap();
+        self.terminal.backend().buffer()[(x, y)].clone()
+    }
+
     /// The background colour of the first cell of the content line starting with `prefix`.
     pub fn bg_of_line(&mut self, prefix: &str) -> Color {
         self.cell_of_line(prefix).bg

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `w` wraps diffs as well as file contents. A wrapped diff line keeps its red or green background, with the `+`/`-` sign on the first row only.
+- A line cut at the pane's edge ends in `›`, and while a file or diff has cut lines the footer says `long lines cut — w to wrap`.
+
 ## 0.1.1
 
 - `twig setup-rex` from a Homebrew install now records Homebrew's `bin/twig` link instead of the versioned `Cellar` path, which `brew upgrade` deletes. If you installed 0.1.0 with Homebrew, run `twig setup-rex` again after upgrading.

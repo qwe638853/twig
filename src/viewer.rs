@@ -68,6 +68,14 @@ enum Body {
     Unreadable(String),
 }
 
+/// Whether a tab's contents or diff (`diff`) has a line too long for `width` columns.
+#[derive(Clone, Copy)]
+struct CutLines {
+    width: usize,
+    diff: bool,
+    cut: bool,
+}
+
 struct Tab {
     path: PathBuf,
     body: Body,
@@ -97,6 +105,8 @@ struct Tab {
     rendered: Option<(usize, Vec<crate::markdown::StyledLine>, Vec<String>)>,
     /// The scroll position of whichever of rendering and source isn't shown.
     other_md_scroll: usize,
+    /// Whether any line is too long for the pane unwrapped, as last worked out.
+    cut: std::cell::Cell<Option<CutLines>>,
 }
 
 impl Tab {
@@ -118,7 +128,37 @@ impl Tab {
             diff_mode: false,
             diff: None,
             other_scroll: 0,
+            cut: Default::default(),
         }
+    }
+
+    /// Whether any line of the contents or diff shown is too long for `width` columns unwrapped.
+    fn has_cut_lines(&self, width: usize) -> bool {
+        if let Some(known) = self.cut.get()
+            && (known.width, known.diff) == (width, self.diff_mode)
+        {
+            return known.cut;
+        }
+        let cut = match (&self.diff, self.diff_mode, &self.body) {
+            (Some(Ok(diff)), true, _) => diff.iter().any(|l| crate::text::width(&printable(l)) > width),
+            (_, false, Body::Text { lines, .. }) => {
+                let room = text_room(width, lines.len());
+                lines.iter().any(|l| crate::text::width(&printable(l)) > room)
+            }
+            _ => false,
+        };
+        self.cut.set(Some(CutLines { width, diff: self.diff_mode, cut }));
+        cut
+    }
+
+    /// Whether the rendered Markdown is shown, which is never wrapped or cut with a mark.
+    fn shows_rendered(&self) -> bool {
+        self.markdown && self.rendered.is_some() && !self.diff_mode
+    }
+
+    /// Whether the notice that only the first 2 MB are shown takes the bottom line.
+    fn shows_truncated_notice(&self) -> bool {
+        matches!(self.body, Body::Text { truncated: true, .. }) && !self.diff_mode
     }
 
     /// Rows of the first line shown that are scrolled past.
@@ -173,8 +213,7 @@ fn read_body(path: &Path, convert: crate::image::Converter) -> Body {
         bytes.truncate(cut);
     }
     let text = String::from_utf8_lossy(&bytes);
-    let mut lines: Vec<String> =
-        text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).replace('\t', "    ")).collect();
+    let mut lines: Vec<String> = text.split('\n').map(|l| widen_tabs(l.strip_suffix('\r').unwrap_or(l))).collect();
     if text.ends_with('\n') {
         lines.pop();
     }
@@ -222,8 +261,8 @@ pub struct ViewerApp {
     theme: Option<String>,
     tabs: Vec<Tab>,
     active: usize,
-    /// How many content lines fit, as of the last draw.
-    height: usize,
+    /// The pane's height, as of the last draw.
+    pane_rows: usize,
     /// Where each viewer tab's label sits on the strip, as of the last draw: `(from, to, tab)`.
     strip: Vec<(u16, u16, usize)>,
     /// The folders being watched.
@@ -265,7 +304,7 @@ impl ViewerApp {
             theme: None,
             tabs: Vec::new(),
             active: 0,
-            height: 0,
+            pane_rows: 0,
             strip: Vec::new(),
             watched: Vec::new(),
             effects: Vec::new(),
@@ -365,7 +404,7 @@ impl ViewerApp {
             }
         }
         if let Some(line) = line.filter(|&l| l > 0) {
-            let height = self.height;
+            let height = self.height();
             let tab = &mut self.tabs[self.active];
             let target = (line as usize - 1).min(tab.line_count().saturating_sub(1));
             tab.mark = Some(target);
@@ -389,12 +428,18 @@ impl ViewerApp {
     /// Works out viewer tab `i`'s gutter marks again, and its diff if it is showing one.
     fn remeasure(&mut self, i: usize) {
         self.tabs[i].marks = self.marks_for(&self.tabs[i]);
-        let diff =
-            self.tabs[i].diff_mode.then(|| crate::git::file_diff(&self.tabs[i].path, self.base_commit(), &self.env));
+        // Tab characters widened once here, so wrapping, search and drawing all see the same text.
+        let diff = self.tabs[i].diff_mode.then(|| {
+            crate::git::file_diff(&self.tabs[i].path, self.base_commit(), &self.env)
+                .map(|lines| lines.iter().map(|l| widen_tabs(l)).collect())
+        });
         let height = self.height_for(true);
         let tab = &mut self.tabs[i];
         tab.diff = diff;
-        if tab.diff_mode {
+        tab.cut.set(None);
+        if i == self.active {
+            self.clamp();
+        } else if tab.diff_mode {
             tab.scroll = tab.scroll.min(tab.line_count().saturating_sub(height));
         }
     }
@@ -410,7 +455,36 @@ impl ViewerApp {
 
     /// How many lines fit for contents, or for a diff, which has a title line.
     fn height_for(&self, diff: bool) -> usize {
-        self.height.saturating_sub(usize::from(diff))
+        self.height().saturating_sub(usize::from(diff))
+    }
+
+    /// How many content lines fit below the strip, leaving the bottom line to a footer when
+    /// one is shown. Worked out from the state, so a footer that comes or goes is counted
+    /// before the next draw.
+    fn height(&self) -> usize {
+        self.pane_rows.saturating_sub(1 + usize::from(self.has_footer()))
+    }
+
+    /// Whether the bottom line holds something: the search being typed, a note, the 2 MB
+    /// notice, or how to see cut lines.
+    fn has_footer(&self) -> bool {
+        self.prompt.is_some()
+            || self.message.is_some()
+            || self.keys_error.is_some()
+            || self.tabs.get(self.active).is_some_and(Tab::shows_truncated_notice)
+            || self.shows_cut_hint()
+    }
+
+    /// Whether the footer says how to see lines cut at the edge: only when nothing else
+    /// takes it, wrapping is off, and a line of what is shown is cut.
+    fn shows_cut_hint(&self) -> bool {
+        self.prompt.is_none()
+            && self.message.is_none()
+            && self.keys_error.is_none()
+            && !self.wrap
+            && self.tabs.get(self.active).is_some_and(|tab| {
+                !tab.shows_rendered() && !tab.shows_truncated_notice() && tab.has_cut_lines(self.width)
+            })
     }
 
     /// Switches a Markdown file between its rendering and its source.
@@ -421,6 +495,7 @@ impl ViewerApp {
         }
         tab.markdown = !tab.markdown;
         std::mem::swap(&mut tab.scroll, &mut tab.other_md_scroll);
+        tab.skip = None;
         self.hit = None;
         self.clamp();
     }
@@ -444,6 +519,7 @@ impl ViewerApp {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         tab.diff_mode = !tab.diff_mode;
         std::mem::swap(&mut tab.scroll, &mut tab.other_scroll);
+        tab.skip = None;
         let i = self.active;
         self.remeasure(i);
     }
@@ -473,7 +549,7 @@ impl ViewerApp {
     }
 
     fn reload(&mut self, paths: &[PathBuf]) {
-        let height = self.height;
+        let height = self.height();
         for i in 0..self.tabs.len() {
             if !paths.contains(&self.tabs[i].path) {
                 continue;
@@ -482,10 +558,14 @@ impl ViewerApp {
             let tab = &mut self.tabs[i];
             tab.body = read_body(&tab.path, convert);
             tab.generation += 1;
+            tab.cut.set(None);
             tab.highlight = None;
             tab.rendered = None;
             tab.markdown &= matches!(tab.body, Body::Text { truncated: false, .. });
-            tab.scroll = tab.scroll.min(tab.line_count().saturating_sub(height));
+            if i != self.active {
+                // The active one is kept in range by `remeasure`, wrapped lines counted.
+                tab.scroll = tab.scroll.min(tab.line_count().saturating_sub(height));
+            }
             self.remeasure(i);
         }
     }
@@ -511,8 +591,8 @@ impl ViewerApp {
             }
             return;
         }
-        let page = self.height.max(1) as isize;
-        let half = (self.height / 2).max(1) as isize;
+        let page = self.height().max(1) as isize;
+        let half = (self.height() / 2).max(1) as isize;
         let Some(action) = self.keymap.action(&key) else { return };
         match action {
             "down" => self.scroll_by(1),
@@ -597,7 +677,7 @@ impl ViewerApp {
     /// is on screen, else the top line.
     fn current_line(&self) -> usize {
         let Some(tab) = self.tabs.get(self.active) else { return 1 };
-        let on_screen = |i: &usize| (tab.scroll..tab.scroll + self.height.max(1)).contains(i);
+        let on_screen = |i: &usize| (tab.scroll..tab.scroll + self.height().max(1)).contains(i);
         if tab.markdown && !tab.diff_mode {
             // Rendered lines don't map to the source's; go to the same share of the file.
             let shown = tab.line_count().max(1);
@@ -653,8 +733,8 @@ impl ViewerApp {
         let rank = matching.iter().position(|&m| m == i).unwrap_or(0) + 1;
         self.message = Some(format!("/{query}  {rank} of {}", matching.len()));
         self.hit = Some(i);
-        let third = self.height / 3;
-        let height = self.height.max(1);
+        let third = self.height() / 3;
+        let height = self.height().max(1);
         if let Some(tab) = self.tabs.get_mut(self.active)
             && !(tab.scroll..tab.scroll + height).contains(&i)
         {
@@ -693,20 +773,19 @@ impl ViewerApp {
         }
         let Some(tab) = self.tabs.get(self.active) else { return };
         let count = tab.line_count();
-        let room = text_room(self.width, count);
         let lines = self.shown();
         let (mut line, mut row) = (tab.scroll, tab.skipped());
         for _ in 0..delta.unsigned_abs() {
             if delta > 0 && line < count {
                 row += 1;
-                if row >= rows_for(&lines[line], room) {
+                if row >= self.wrapped_rows(&lines[line], count) {
                     (line, row) = (line + 1, 0);
                 }
             } else if delta < 0 && row > 0 {
                 row -= 1;
             } else if delta < 0 && line > 0 {
                 line -= 1;
-                row = rows_for(&lines[line], room) - 1;
+                row = self.wrapped_rows(&lines[line], count) - 1;
             }
         }
         let (line, row) = (line, row).min(self.last_top());
@@ -717,23 +796,33 @@ impl ViewerApp {
 
     /// Whether the active viewer tab shows its contents wrapped, so a line can take many rows.
     fn wraps_text(&self) -> bool {
-        self.tabs.get(self.active).is_some_and(|tab| {
-            self.wrap && self.width > 0 && !tab.diff_mode && !(tab.markdown && tab.rendered.is_some())
-        })
+        self.tabs.get(self.active).is_some_and(|tab| self.wrap && self.width > 0 && !tab.shows_rendered())
+    }
+
+    /// How many rows `line` of the active viewer tab, out of `count`, takes wrapped: a diff line
+    /// beside its sign column, a line of the contents beside the gutter.
+    fn wrapped_rows(&self, line: &str, count: usize) -> usize {
+        let char_width = |c: &char| crate::text::char_width(*c);
+        let chars: Vec<char> = line.chars().collect();
+        if self.tabs.get(self.active).is_some_and(|t| t.diff_mode) {
+            diff_wrap(&chars, self.width, char_width).len()
+        } else {
+            crate::text::rows(&chars, text_room(self.width, count), char_width).len().max(1)
+        }
     }
 
     /// With wrapping, the furthest the top can go, in rows, with the end still on screen:
     /// the first line shown and how many of its rows are scrolled past.
     fn last_top(&self) -> (usize, usize) {
         let Some(tab) = self.tabs.get(self.active) else { return (0, 0) };
+        let height = self.height_for(tab.diff_mode);
         let count = tab.line_count();
-        let room = text_room(self.width, count);
         let lines = self.shown();
         let mut rows = 0;
         for i in (0..count).rev() {
-            rows += rows_for(&lines[i], room);
-            if rows > self.height {
-                return (i, rows - self.height);
+            rows += self.wrapped_rows(&lines[i], count);
+            if rows > height {
+                return (i, rows - height);
             }
         }
         (0, 0)
@@ -754,14 +843,13 @@ impl ViewerApp {
         let Some(tab) = self.tabs.get(self.active) else { return 0 };
         let height = self.height_for(tab.diff_mode);
         let count = tab.line_count();
-        if !self.wrap || tab.diff_mode || (tab.markdown && tab.rendered.is_some()) || self.width == 0 {
+        if !self.wraps_text() {
             return count.saturating_sub(height);
         }
-        let room = text_room(self.width, count);
         let lines = self.shown();
         let mut rows = 0;
         for i in (0..count).rev() {
-            rows += rows_for(&lines[i], room);
+            rows += self.wrapped_rows(&lines[i], count);
             if rows > height {
                 return i + 1;
             }
@@ -814,20 +902,17 @@ impl ViewerApp {
             (None, Some(m)) => Some(Line::styled(printable(m), Style::new().fg(Color::DarkGray))),
             (None, None) => None,
         };
+        // Else, while lines are cut at the edge, how to see the rest. A huge file's notice comes first.
+        if self.shows_cut_hint() {
+            footer = Some(Line::styled("long lines cut — w to wrap", Style::new().fg(Color::DarkGray)));
+        }
         // Known even with nothing to scroll, so the first file opened at a line lands right.
-        self.height = (area.height as usize).saturating_sub(1);
+        self.pane_rows = area.height as usize;
         let (scheme, theme, base_name, wrap) = (self.scheme, self.theme.clone(), self.base_name(), self.wrap);
         self.ensure_rendered();
         let query = self.search.clone();
         let hit = self.hit;
-        if footer.is_some()
-            || self
-                .tabs
-                .get(self.active)
-                .is_some_and(|t| matches!(t.body, Body::Text { truncated: true, .. }) && !t.diff_mode)
-        {
-            self.height = self.height.saturating_sub(1);
-        }
+        let height = self.height();
         // An image placed earlier goes when something else is shown.
         // Kitty images sit above text, so the key help takes the image down too.
         let showing_image = !self.help.open
@@ -847,16 +932,19 @@ impl ViewerApp {
                 format!("Diff vs {}", printable(&base_name)),
                 Style::new().add_modifier(Modifier::BOLD),
             ));
-            let height = self.height.saturating_sub(1);
+            let height = height.saturating_sub(1);
             match &tab.diff {
                 Some(Ok(diff)) if diff.is_empty() => {
                     lines.push(Line::styled(format!("no differences against {}", printable(&base_name)), dim));
                 }
                 Some(Ok(diff)) => {
-                    for (i, l) in diff.iter().enumerate().skip(tab.scroll).take(height) {
+                    let skipped = if wrap { tab.skipped() } else { 0 };
+                    let rows = diff.iter().enumerate().skip(tab.scroll).flat_map(|(i, l)| {
                         let hits = query.as_deref().map(|q| find_in(l, q)).unwrap_or_default();
-                        lines.push(diff_line(l, width, scheme, &hits, hit == Some(i)));
-                    }
+                        let rows = diff_rows(l, width, scheme, &hits, hit == Some(i), wrap);
+                        rows.into_iter().skip(if i == tab.scroll { skipped } else { 0 })
+                    });
+                    lines.extend(rows.take(height));
                 }
                 Some(Err(why)) => {
                     lines.push(Line::styled(format!("can't diff {}: {}", printable(&tab.name()), printable(why)), dim))
@@ -871,7 +959,7 @@ impl ViewerApp {
             return;
         }
         if let (true, Some((_, drawn, plain))) = (tab.markdown, &tab.rendered) {
-            for (i, line) in drawn.iter().enumerate().skip(tab.scroll).take(self.height) {
+            for (i, line) in drawn.iter().enumerate().skip(tab.scroll).take(height) {
                 // printable again: whatever the renderer missed never reaches the terminal.
                 let mut cells: Vec<(Style, char)> = line
                     .iter()
@@ -903,7 +991,7 @@ impl ViewerApp {
                         theme.as_deref(),
                     );
                 }
-                let mut rows_left = self.height;
+                let mut rows_left = height;
                 let skipped = if wrap { tab.skipped() } else { 0 };
                 for i in tab.scroll..text.len() {
                     if rows_left == 0 {
@@ -937,10 +1025,12 @@ impl ViewerApp {
                         overlay_hits(&mut cells, &find_in(&text[i], q), hit == Some(i));
                     }
                     let cell_width = |(_, c): &(Style, char)| crate::text::char_width(*c);
+                    let cut_line;
                     let chunks: Vec<&[(Style, char)]> = if wrap && !cells.is_empty() {
                         crate::text::rows(&cells, room.max(1), cell_width)
                     } else {
-                        vec![&cells[..crate::text::fitting(&cells, room, cell_width)]]
+                        cut_line = cut_to(&cells, room, Style::new(), dim);
+                        vec![&cut_line[..]]
                     };
                     let skip = if i == tab.scroll { skipped } else { 0 };
                     for (k, chunk) in chunks.into_iter().enumerate().skip(skip) {
@@ -1021,9 +1111,16 @@ impl ViewerApp {
     }
 }
 
-/// One line of a unified diff: added and removed lines on tinted backgrounds across the
-/// whole width, hunk headers dim.
-fn diff_line(l: &str, width: usize, scheme: Scheme, hits: &[(usize, usize)], current: bool) -> Line<'static> {
+/// One line of a unified diff as rows: added and removed lines on tinted backgrounds across
+/// the whole width, hunk headers dim. Wrapped, the sign column stays blank after the first row.
+fn diff_rows(
+    l: &str,
+    width: usize,
+    scheme: Scheme,
+    hits: &[(usize, usize)],
+    current: bool,
+    wrap: bool,
+) -> Vec<Line<'static>> {
     let (added, removed) = match scheme {
         Scheme::Dark => (Color::Rgb(0x1f, 0x3d, 0x2a), Color::Rgb(0x4b, 0x22, 0x27)),
         Scheme::Light => (Color::Rgb(0xda, 0xfb, 0xe1), Color::Rgb(0xff, 0xeb, 0xe9)),
@@ -1036,15 +1133,28 @@ fn diff_line(l: &str, width: usize, scheme: Scheme, hits: &[(usize, usize)], cur
         _ if l.starts_with("Binary files") => Style::new().fg(Color::DarkGray),
         _ => Style::new(),
     };
-    let chars: Vec<char> = printable(&l.replace('\t', "    ")).chars().collect();
-    let text: String = chars[..crate::text::fitting(&chars, width, |c| crate::text::char_width(*c))].iter().collect();
-    let pad = width.saturating_sub(Span::raw(&text).width());
-    let mut cells: Vec<(Style, char)> = text.chars().map(|c| (style, c)).collect();
-    // Hits were found in the line before its tabs were widened; close enough for diffs.
+    let mut cells: Vec<(Style, char)> = printable(l).chars().map(|c| (style, c)).collect();
     overlay_hits(&mut cells, hits, current);
-    let mut spans = group(&cells);
-    spans.push(Span::styled(" ".repeat(pad), style));
-    Line::from(spans)
+    let cell_width = |(_, c): &(Style, char)| crate::text::char_width(*c);
+    let rows: Vec<Vec<(Style, char)>> = if wrap && cells.len() > 1 {
+        diff_wrap(&cells, width, cell_width)
+            .into_iter()
+            .enumerate()
+            .map(|(k, chunk)| {
+                [if k == 0 { cells[0] } else { (style, ' ') }].into_iter().chain(chunk.iter().copied()).collect()
+            })
+            .collect()
+    } else {
+        vec![cut_to(&cells, width, style, style.fg(Color::DarkGray))]
+    };
+    rows.into_iter()
+        .map(|row| {
+            let pad = width.saturating_sub(row.iter().map(cell_width).sum());
+            let mut spans = group(&row);
+            spans.push(Span::styled(" ".repeat(pad), style));
+            Line::from(spans)
+        })
+        .collect()
 }
 
 /// Where `query` occurs in `line`, as character ranges `(start, length)`. Smart case: a query
@@ -1102,6 +1212,36 @@ fn group(cells: &[(Style, char)]) -> Vec<Span<'static>> {
     spans
 }
 
+/// A diff line wrapped to `width` columns beside its one-column sign: the rows after the sign.
+/// The sign is drawn on the first row only.
+fn diff_wrap<T>(line: &[T], width: usize, w: impl Fn(&T) -> usize) -> Vec<&[T]> {
+    match line.split_first() {
+        Some((_, rest)) if !rest.is_empty() => crate::text::rows(rest, width.saturating_sub(1).max(1), w),
+        _ => vec![&line[..0]],
+    }
+}
+
+/// `line` with each tab character widened to four spaces.
+fn widen_tabs(line: &str) -> String {
+    line.replace('\t', "    ")
+}
+
+/// `cells` cut to `room` columns. A line that doesn't fit ends in `›` (styled `mark`) in its
+/// last column, after `pad`-styled spaces where a wide character left a gap.
+fn cut_to(cells: &[(Style, char)], room: usize, pad: Style, mark: Style) -> Vec<(Style, char)> {
+    let width = |(_, c): &(Style, char)| crate::text::char_width(*c);
+    let fit = crate::text::fitting(cells, room, width);
+    if fit == cells.len() || room == 0 {
+        return cells[..fit].to_vec();
+    }
+    let before_mark = crate::text::fitting(cells, room - 1, width);
+    let mut out = cells[..before_mark].to_vec();
+    let used: usize = out.iter().map(width).sum();
+    out.extend(std::iter::repeat_n((pad, ' '), room - 1 - used));
+    out.push((mark, '›'));
+    out
+}
+
 /// How many columns of text fit beside the gutter of a `lines`-line file: the line number, a
 /// space, the change sign, then `│ `.
 fn text_room(width: usize, lines: usize) -> usize {
@@ -1110,9 +1250,3 @@ fn text_room(width: usize, lines: usize) -> usize {
 
 /// The gutter's columns besides the line number: ` `, the sign, `│`, ` `.
 const GUTTER_EXTRA: usize = 4;
-
-/// How many rows `line` takes when wrapped to `room` columns.
-fn rows_for(line: &str, room: usize) -> usize {
-    let chars: Vec<char> = line.chars().collect();
-    crate::text::rows(&chars, room.max(1), |c| crate::text::char_width(*c)).len().max(1)
-}
