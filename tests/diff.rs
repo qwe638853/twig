@@ -305,3 +305,14 @@ fn rows_scrolled_past_in_the_contents_are_not_skipped_in_the_diff() {
 
     assert_eq!(v.body()[1], "@@ -1,5 +1,5 @@", "the diff starts at its first row");
 }
+
+#[test]
+fn with_wrap_on_a_diff_match_below_wrapped_lines_is_scrolled_into_view() {
+    let repo = wrapped_change();
+    let mut v = Viewer::new(20, 13); // 10 rows below the header; " end" is line 10 but row 18
+
+    v.open_diff(&repo.join("f.txt"), None).press("w");
+    v.press("/").type_text("end").press("enter");
+
+    assert!(v.body().iter().any(|l| l == " end"), "the match is on screen: {:?}", v.body());
+}

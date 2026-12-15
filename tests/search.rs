@@ -286,3 +286,30 @@ fn turning_wrap_off_at_the_end_keeps_the_last_line_above_the_hint() {
     assert_eq!(body.last().unwrap(), "long lines cut — w to wrap");
     assert_eq!(body[body.len() - 2], "21 last", "the last line is just above the hint");
 }
+
+#[test]
+fn with_wrap_on_a_match_below_wrapped_lines_is_scrolled_into_view() {
+    let dir = Repo::plain();
+    let long = "x".repeat(60); // three rows each at this width
+    dir.write("f.txt", &format!("{long}\n{long}\n{long}\nneedle\n"));
+    let mut v = Viewer::new(25, 8); // 6 rows for text: the needle is line 4 but row 10
+
+    v.open(&dir.join("f.txt")).press("w");
+    v.press("/").type_text("needle").press("enter");
+
+    assert!(v.body().iter().any(|l| l == "4 needle"), "the match is on screen: {:?}", v.body());
+}
+
+#[test]
+fn with_wrap_on_a_match_already_on_screen_does_not_move_the_view() {
+    let dir = Repo::plain();
+    let long = "x".repeat(60);
+    dir.write("f.txt", &format!("{long}\nneedle\n{long}\n{long}\n{long}\n"));
+    let mut v = Viewer::new(25, 8);
+    v.open(&dir.join("f.txt")).press("w");
+    let top = v.top();
+
+    v.press("/").type_text("needle").press("enter");
+
+    assert_eq!(v.top(), top);
+}

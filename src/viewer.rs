@@ -677,7 +677,7 @@ impl ViewerApp {
     /// is on screen, else the top line.
     fn current_line(&self) -> usize {
         let Some(tab) = self.tabs.get(self.active) else { return 1 };
-        let on_screen = |i: &usize| (tab.scroll..tab.scroll + self.height().max(1)).contains(i);
+        let on_screen = |i: &usize| self.on_screen(*i);
         if tab.markdown && !tab.diff_mode {
             // Rendered lines don't map to the source's; go to the same share of the file.
             let shown = tab.line_count().max(1);
@@ -733,12 +733,11 @@ impl ViewerApp {
         let rank = matching.iter().position(|&m| m == i).unwrap_or(0) + 1;
         self.message = Some(format!("/{query}  {rank} of {}", matching.len()));
         self.hit = Some(i);
-        let third = self.height() / 3;
-        let height = self.height().max(1);
-        if let Some(tab) = self.tabs.get_mut(self.active)
-            && !(tab.scroll..tab.scroll + height).contains(&i)
-        {
-            tab.scroll = i.saturating_sub(third);
+        if !self.on_screen(i) {
+            let top = self.top_for(i);
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                (tab.scroll, tab.skip) = (top, None);
+            }
         }
         self.clamp();
     }
@@ -809,6 +808,37 @@ impl ViewerApp {
         } else {
             crate::text::rows(&chars, text_room(self.width, count), char_width).len().max(1)
         }
+    }
+
+    /// How many rows line `i` of what is shown takes: more than one only when it wraps.
+    fn rows_at(&self, i: usize) -> usize {
+        let count = self.tabs.get(self.active).map_or(0, Tab::line_count);
+        match self.shown().get(i) {
+            Some(line) if self.wraps_text() => self.wrapped_rows(line, count),
+            _ => 1,
+        }
+    }
+
+    /// Whether line `i` of the active viewer tab starts on screen, wrapped rows counted.
+    fn on_screen(&self, i: usize) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else { return false };
+        if i < tab.scroll {
+            return false;
+        }
+        let height = self.height_for(tab.diff_mode).max(1);
+        let rows_above = (tab.scroll..i).map(|l| self.rows_at(l)).sum::<usize>().saturating_sub(tab.skipped());
+        rows_above < height
+    }
+
+    /// The top line that puts line `i` about a third of the way down, wrapped rows counted.
+    fn top_for(&self, i: usize) -> usize {
+        let third = self.tabs.get(self.active).map_or(0, |t| self.height_for(t.diff_mode) / 3);
+        let (mut top, mut rows) = (i, 0);
+        while top > 0 && rows + self.rows_at(top - 1) <= third {
+            top -= 1;
+            rows += self.rows_at(top);
+        }
+        top
     }
 
     /// With wrapping, the furthest the top can go, in rows, with the end still on screen:
