@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 - `w` wraps diffs as well as file contents. A wrapped diff line keeps its red or green background, with the `+`/`-` sign on the first row only.
 - A line cut at the pane's edge ends in `›`, and while a file or diff has cut lines the footer says `long lines cut — w to wrap`.
